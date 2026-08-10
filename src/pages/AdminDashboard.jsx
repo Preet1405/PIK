@@ -100,7 +100,7 @@ export default function AdminDashboard() {
     });
   };
 
-  // ── Fallback local image processing — optimized 650px scaling (~25KB base64) ──
+  // ── Fallback local image processing — optimized 450px scaling (~15-25KB base64) ──
   const processFileLocally = (file) => {
     const reader = new FileReader();
     reader.onload = (event) => {
@@ -108,7 +108,7 @@ export default function AdminDashboard() {
       const img = new Image();
       img.onload = () => {
         try {
-          const MAX_DIM = 650;
+          const MAX_DIM = 450;
           let w = img.width, h = img.height;
           if (w > MAX_DIM || h > MAX_DIM) {
             if (w > h) { h = Math.round((h * MAX_DIM) / w); w = MAX_DIM; }
@@ -120,7 +120,7 @@ export default function AdminDashboard() {
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = 'high';
           ctx.drawImage(img, 0, 0, w, h);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.70);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.55);
           setProductForm(prev => {
             const updatedUrls = [...prev.imageUrls, dataUrl];
             return {
@@ -131,8 +131,9 @@ export default function AdminDashboard() {
           });
         } catch (e) {
           // Canvas error fallback
+          const safeResult = rawResult.startsWith('data:image/') ? rawResult.slice(0, 45000) : rawResult;
           setProductForm(prev => {
-            const updatedUrls = [...prev.imageUrls, rawResult];
+            const updatedUrls = [...prev.imageUrls, safeResult];
             return {
               ...prev,
               imageUrl: prev.imageUrl || updatedUrls[0],
@@ -143,8 +144,9 @@ export default function AdminDashboard() {
       };
       img.onerror = () => {
         // Fallback for phone media formats (HEIC/WebP/raw)
+        const safeResult = rawResult.startsWith('data:image/') ? rawResult.slice(0, 45000) : rawResult;
         setProductForm(prev => {
-          const updatedUrls = [...prev.imageUrls, rawResult];
+          const updatedUrls = [...prev.imageUrls, safeResult];
           return {
             ...prev,
             imageUrl: prev.imageUrl || updatedUrls[0],

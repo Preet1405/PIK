@@ -2,7 +2,7 @@ import React, { createContext, useState, useEffect, useRef } from 'react';
 
 export const StoreContext = createContext();
 
-const KVDB_PRIMARY_URL = 'https://kvdb.io/3h6MXWHLN9eTgfQ2je81HH/pik_store_state_v9';
+const KVDB_PRIMARY_URL = 'https://kvdb.io/3h6MXWHLN9eTgfQ2je81HH/pik_store_v12';
 const RESTFUL_API_URL = 'https://api.restful-api.dev/objects/ff8081819f7e10ae019fa4436f07349e';
 
 // BroadcastChannel for instant 0ms tab-to-tab sync without network calls
@@ -13,26 +13,29 @@ const syncChannel = typeof window !== 'undefined' && 'BroadcastChannel' in windo
 const DEFAULT_CATEGORIES = [
   'COVER',
   'POUCH',
-  'JEWELERY POUCH'
+  'JEWELERY POUCH',
+  'PUJA BAG'
 ];
 
 const DEFAULT_PRODUCTS = [
   {
     id: "prod-1785170619226",
     name: "Preet Shah",
-    description: "Xhdhd",
+    description: "Handcrafted premium cover",
     price: 37363,
     category: "COVER",
     imageUrl: "https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&q=80&w=600",
+    imageUrls: ["https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&q=80&w=600"],
     inStock: true
   },
   {
     id: "prod-1785170560000",
-    name: "Kurta",
-    description: "Tafata",
+    name: "Kurta Cover",
+    description: "Designer protective saree/kurta bag",
     price: 250,
     category: "COVER",
     imageUrl: "https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&q=80&w=600",
+    imageUrls: ["https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&q=80&w=600"],
     inStock: true
   }
 ];
@@ -79,7 +82,7 @@ const cloudPut = async (key, data, retries = 1) => {
       fetch(RESTFUL_API_URL, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'pik_bags_covers_live_store_v10', data })
+        body: JSON.stringify({ name: 'pik_bags_covers_live_store_v12', data })
       }).catch(() => {});
       return true;
     }
@@ -92,7 +95,7 @@ const cloudPut = async (key, data, retries = 1) => {
     const res = await fetch(RESTFUL_API_URL, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'pik_bags_covers_live_store_v10', data })
+      body: JSON.stringify({ name: 'pik_bags_covers_live_store_v12', data })
     });
     return res.ok;
   } catch (err) {
@@ -109,7 +112,7 @@ const cloudGet = async () => {
     const res = await fetch(`${KVDB_PRIMARY_URL}?t=${Date.now()}`);
     if (res.ok) {
       const data = await res.json();
-      if (data && typeof data === 'object' && data.v && Array.isArray(data.products)) {
+      if (data && typeof data === 'object' && data.v && Array.isArray(data.products) && data.products.length > 0) {
         return data;
       }
     }
@@ -122,7 +125,7 @@ const cloudGet = async () => {
     const res = await fetch(`${RESTFUL_API_URL}?t=${Date.now()}`);
     if (res.ok) {
       const json = await res.json();
-      if (json && json.data && typeof json.data === 'object' && json.data.v && Array.isArray(json.data.products)) {
+      if (json && json.data && typeof json.data === 'object' && json.data.v && Array.isArray(json.data.products) && json.data.products.length > 0) {
         return json.data;
       }
     }
@@ -135,7 +138,7 @@ const cloudGet = async () => {
     const res = await fetch(`/data/store.json?t=${Date.now()}`);
     if (res.ok) {
       const staticData = await res.json();
-      if (staticData && staticData.v && Array.isArray(staticData.products)) return staticData;
+      if (staticData && staticData.v && Array.isArray(staticData.products) && staticData.products.length > 0) return staticData;
     }
   } catch (err) {
     console.warn('[PIK Sync] Static store.json GET failed:', err);
@@ -144,30 +147,34 @@ const cloudGet = async () => {
   return null;
 };
 
-// Base64 Cloud Sanitizer (~370KB budget per base64 image)
-const MAX_B64_CHARS = 500000;
+// Base64 Cloud Sanitizer (~180KB budget per base64 image string to keep payload lightweight)
+const MAX_B64_CHARS = 250000;
 const sanitizeForCloud = (productList) => {
+  if (!Array.isArray(productList)) return [];
   return productList.map(product => {
-    const rawUrls = product.imageUrls && product.imageUrls.length > 0
+    const rawUrls = Array.isArray(product.imageUrls) && product.imageUrls.length > 0
       ? product.imageUrls
       : (product.imageUrl ? [product.imageUrl] : []);
 
     const cleanUrls = rawUrls
       .map(url => {
-        if (!url) return null;
+        if (!url || typeof url !== 'string') return null;
         if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('//')) return url;
-        if (url.startsWith('data:image/') && url.length <= MAX_B64_CHARS) return url;
-        if (url.length <= 600000) return url;
+        if (url.startsWith('data:image/')) {
+          // Keep complete, valid base64 image data URLs up to 250,000 chars (~180KB)
+          if (url.length <= MAX_B64_CHARS) return url;
+          return null;
+        }
         return null;
       })
       .filter(Boolean);
 
-    const safeImageUrl = cleanUrls[0] || product.imageUrl || '';
+    const safeImageUrl = cleanUrls[0] || (product.imageUrl && !product.imageUrl.startsWith('data:image/') ? product.imageUrl : 'https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&q=80&w=600');
 
     return {
       ...product,
       imageUrl: safeImageUrl,
-      imageUrls: cleanUrls.length > 0 ? cleanUrls : (safeImageUrl ? [safeImageUrl] : [])
+      imageUrls: cleanUrls.length > 0 ? cleanUrls : [safeImageUrl]
     };
   });
 };
@@ -213,6 +220,7 @@ export const StoreProvider = ({ children }) => {
     const sets = newSettings !== undefined ? newSettings : settings;
     const version = Date.now();
     lastSyncVersionRef.current = version;
+    localStorage.setItem('pik_last_local_update', version.toString());
 
     const payload = {
       v: version,
@@ -241,7 +249,10 @@ export const StoreProvider = ({ children }) => {
     try {
       const cloudData = await cloudGet();
       if (cloudData && typeof cloudData === 'object' && cloudData.v) {
-        if (cloudData.v > lastSyncVersionRef.current) {
+        const lastLocalUpdate = parseInt(localStorage.getItem('pik_last_local_update') || '0', 10);
+        const latestRefVersion = Math.max(lastSyncVersionRef.current, lastLocalUpdate);
+
+        if (cloudData.v > latestRefVersion) {
           lastSyncVersionRef.current = cloudData.v;
           if (Array.isArray(cloudData.products)) {
             setProducts(cloudData.products);
@@ -252,6 +263,9 @@ export const StoreProvider = ({ children }) => {
           if (cloudData.settings) {
             setSettings(prev => ({ ...prev, ...cloudData.settings, adminPasscode: 'Preet1405' }));
           }
+        } else if (latestRefVersion > cloudData.v && !silent) {
+          // Local has newer edits — push to cloud
+          await pushStateToCloud(products, categories, settings);
         }
       } else if (cloudData === null && !silent) {
         // Initial seed to cloud
@@ -332,6 +346,11 @@ export const StoreProvider = ({ children }) => {
 
     const updatedList = [newProduct, ...products];
     setProducts(updatedList);
+    localStorage.setItem('pik_products', JSON.stringify(updatedList));
+
+    const now = Date.now();
+    lastSyncVersionRef.current = now;
+    localStorage.setItem('pik_last_local_update', now.toString());
 
     showToast('✓ Product saved!');
     await pushStateToCloud(updatedList, categories, settings);
@@ -341,6 +360,11 @@ export const StoreProvider = ({ children }) => {
   const updateProduct = async (updatedProduct) => {
     const updatedList = products.map(p => p.id === updatedProduct.id ? updatedProduct : p);
     setProducts(updatedList);
+    localStorage.setItem('pik_products', JSON.stringify(updatedList));
+
+    const now = Date.now();
+    lastSyncVersionRef.current = now;
+    localStorage.setItem('pik_last_local_update', now.toString());
 
     showToast('✓ Product updated!');
     await pushStateToCloud(updatedList, categories, settings);
@@ -350,6 +374,11 @@ export const StoreProvider = ({ children }) => {
   const deleteProduct = async (id) => {
     const updatedList = products.filter(p => p.id !== id);
     setProducts(updatedList);
+    localStorage.setItem('pik_products', JSON.stringify(updatedList));
+
+    const now = Date.now();
+    lastSyncVersionRef.current = now;
+    localStorage.setItem('pik_last_local_update', now.toString());
 
     showToast('✓ Product deleted.');
     await pushStateToCloud(updatedList, categories, settings);

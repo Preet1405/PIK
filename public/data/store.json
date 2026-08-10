@@ -4,25 +4,38 @@
     {
       "id": "prod-1785170619226",
       "name": "Preet Shah",
+      "description": "Handcrafted premium cover",
       "price": 37363,
       "category": "COVER",
+      "imageUrl": "https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&q=80&w=600",
+      "imageUrls": ["https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&q=80&w=600"],
       "inStock": true
     },
     {
       "id": "prod-1785170560000",
-      "name": "Kurta",
+      "name": "Kurta Cover",
+      "description": "Designer protective saree/kurta bag",
       "price": 250,
       "category": "COVER",
+      "imageUrl": "https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&q=80&w=600",
+      "imageUrls": ["https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&q=80&w=600"],
       "inStock": true
     }
   ],
   "categories": [
     "COVER",
     "POUCH",
-    "JEWELERY POUCH"
+    "JEWELERY POUCH",
+    "PUJA BAG"
   ],
   "settings": {
     "storeName": "SACHIN NOVELTY ",
-    "adminPasscode": "Preet1405"
+    "whatsappNumber": "9869468143",
+    "currency": "₹",
+    "tagline": "🙏",
+    "description": "🙏",
+    "heroImage": "https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&q=80&w=1600",
+    "adminPasscode": "Preet1405",
+    "apkUrl": ""
   }
 }
