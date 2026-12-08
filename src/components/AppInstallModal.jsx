@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Download, Smartphone, X, ExternalLink, CheckCircle, Share2, PlusSquare } from 'lucide-react';
 import logoImg from '../assets/logo.png';
 

@@ -1,19 +1,26 @@
-import React, { useState, useContext } from 'react';
-import { StoreContext } from '../context/StoreContext';
-import { 
-  Package, 
-  FolderPlus, 
-  Settings, 
-  Plus, 
-  Edit, 
-  Trash2, 
-  Lock, 
-  Check, 
+import { useState, useContext } from 'react';
+import { StoreContext } from '../context/storeContextValue';
+import { DEFAULT_FIREBASE_DB_URL, GITHUB_REPO, GITHUB_BRANCH } from '../config/cloudConfig';
+import {
+  Package,
+  FolderPlus,
+  Settings,
+  Plus,
+  Edit,
+  Trash2,
+  Lock,
+  Check,
   X,
   RefreshCw,
   Phone,
-  UploadCloud
+  UploadCloud,
+  AlertTriangle,
+  Wifi,
+  Star,
+  Search
 } from 'lucide-react';
+
+const ADMIN_PAGE_SIZE = 30;
 
 export default function AdminDashboard() {
   const {
@@ -30,10 +37,16 @@ export default function AdminDashboard() {
     updateSettings,
     loginAdmin,
     fetchCloudData,
-    isSyncing
+    retryCloudSync,
+    reconnectCloud,
+    publishBackupToGitHub,
+    showToast,
+    isSyncing,
+    cloudStatus,
+    cloudError,
+    pendingSync
   } = useContext(StoreContext);
 
-  // Auth State
   const [passcode, setPasscode] = useState('');
   const [loginError, setLoginError] = useState('');
 
@@ -43,33 +56,46 @@ export default function AdminDashboard() {
   // Sub-view for products: 'list' | 'add' | 'edit'
   const [productMode, setProductMode] = useState('list');
   const [editingProduct, setEditingProduct] = useState(null);
+  const [adminSearch, setAdminSearch] = useState('');
+  const [adminCategoryFilter, setAdminCategoryFilter] = useState('All');
+  const [adminVisibleCount, setAdminVisibleCount] = useState(ADMIN_PAGE_SIZE);
 
   // Image input option: 'upload' | 'url'
   const [imageOption, setImageOption] = useState('upload');
+  const [webUrlInput, setWebUrlInput] = useState('');
+  const [isUploadingImages, setIsUploadingImages] = useState(false);
 
-  // Saving state to block UI during database sync operations
+  // Saving state to prevent overlapping CRUD operations
   const [isSaving, setIsSaving] = useState(false);
 
-  // GitHub image token (stored in localStorage, NOT cloud — stays on this device only)
+  // GitHub image token (local device only)
   const [githubToken, setGithubToken] = useState(() => localStorage.getItem('pik_gh_token') || '');
 
-  // ─────────────────────────────────────────────────────────────────
-  // GITHUB IMAGE UPLOAD — stores images at FULL original quality
-  // Images are committed to the GitHub repo and served from GitHub CDN.
-  // No base64 compression at all — the URL (not the image data) is stored in kvdb.io.
-  // ─────────────────────────────────────────────────────────────────
+  // Optional local override for Firebase RTDB URL (for instant testing; production uses cloudConfig.js / .env)
+  const [firebaseUrlInput, setFirebaseUrlInput] = useState(
+    () => localStorage.getItem('pik_firebase_db_url') || DEFAULT_FIREBASE_DB_URL || ''
+  );
+
+  // Upload full-quality image to GitHub repository
   const uploadImageToGitHub = (file, token) => {
     return new Promise((resolve) => {
       const reader = new FileReader();
+      reader.onerror = () => resolve({ url: null, error: 'Could not read image file.' });
       reader.onload = async (event) => {
-        // Strip the "data:image/...;base64," prefix to get raw base64 for GitHub API
-        const base64Content = event.target.result.split(',')[1];
-        const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
-        const filename = `img_${Date.now()}.${ext}`;
+        const result = event.target?.result;
+        if (typeof result !== 'string' || !result.includes(',')) {
+          resolve({ url: null, error: 'Invalid image data.' });
+          return;
+        }
+        const base64Content = result.split(',')[1];
+        const rawExt = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const ext = rawExt || 'jpg';
+        const uniqueSuffix = Math.random().toString(36).slice(2, 7);
+        const filename = `img_${Date.now()}_${uniqueSuffix}.${ext}`;
 
         try {
           const res = await fetch(
-            `https://api.github.com/repos/Preet1405/PIK/contents/public/images/${filename}`,
+            `https://api.github.com/repos/${GITHUB_REPO}/contents/public/images/${filename}`,
             {
               method: 'PUT',
               headers: {
@@ -79,120 +105,171 @@ export default function AdminDashboard() {
               },
               body: JSON.stringify({
                 message: `Upload product image: ${filename}`,
-                content: base64Content
+                content: base64Content,
+                branch: GITHUB_BRANCH
               })
             }
           );
 
           if (res.ok) {
-            // raw.githubusercontent.com serves the file directly from the repo
-            resolve(`https://raw.githubusercontent.com/Preet1405/PIK/main/public/images/${filename}`);
+            resolve({
+              url: `https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/public/images/${filename}`,
+              error: null
+            });
           } else {
-            console.warn('GitHub upload failed:', res.status, await res.text());
-            resolve(null); // will fall back to local compression
+            const errBody = await res.text().catch(() => '');
+            console.warn('GitHub upload failed:', res.status, errBody);
+            resolve({ url: null, error: `GitHub upload failed (${res.status})` });
           }
         } catch (err) {
           console.warn('GitHub upload error:', err);
-          resolve(null);
+          resolve({ url: null, error: err?.message || 'GitHub upload network error' });
         }
       };
       reader.readAsDataURL(file);
     });
   };
 
-  // ── Fallback local image processing — optimized 450px scaling (~15-25KB base64) ──
+  // Async local image resizing & compression (800px max, crisp JPEG ~40-90KB)
   const processFileLocally = (file) => {
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const rawResult = event.target.result;
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const MAX_DIM = 450;
-          let w = img.width, h = img.height;
-          if (w > MAX_DIM || h > MAX_DIM) {
-            if (w > h) { h = Math.round((h * MAX_DIM) / w); w = MAX_DIM; }
-            else { w = Math.round((w * MAX_DIM) / h); h = MAX_DIM; }
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = w; canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(img, 0, 0, w, h);
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.55);
-          setProductForm(prev => {
-            const updatedUrls = [...prev.imageUrls, dataUrl];
-            return {
-              ...prev,
-              imageUrl: prev.imageUrl || updatedUrls[0],
-              imageUrls: updatedUrls
-            };
-          });
-        } catch (e) {
-          // Canvas error fallback
-          const safeResult = rawResult.startsWith('data:image/') ? rawResult.slice(0, 45000) : rawResult;
-          setProductForm(prev => {
-            const updatedUrls = [...prev.imageUrls, safeResult];
-            return {
-              ...prev,
-              imageUrl: prev.imageUrl || updatedUrls[0],
-              imageUrls: updatedUrls
-            };
-          });
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
+      reader.onload = (event) => {
+        const rawResult = event.target?.result;
+        if (typeof rawResult !== 'string') {
+          reject(new Error(`Invalid file data for ${file.name}`));
+          return;
         }
+
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const MAX_DIM = 1400;
+            let w = img.width;
+            let h = img.height;
+            if (w > MAX_DIM || h > MAX_DIM) {
+              if (w > h) {
+                h = Math.round((h * MAX_DIM) / w);
+                w = MAX_DIM;
+              } else {
+                w = Math.round((w * MAX_DIM) / h);
+                h = MAX_DIM;
+              }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, 0, 0, w, h);
+
+            let dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+            if (dataUrl.length > 550000) {
+              dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+            }
+            resolve(dataUrl);
+          } catch {
+            reject(new Error(`Could not process ${file.name}. Try JPG or PNG.`));
+          }
+        };
+        img.onerror = () => {
+          reject(new Error(`Unsupported image format (${file.name}). Please choose JPG, PNG, or WebP.`));
+        };
+        img.src = rawResult;
       };
-      img.onerror = () => {
-        // Fallback for phone media formats (HEIC/WebP/raw)
-        const safeResult = rawResult.startsWith('data:image/') ? rawResult.slice(0, 45000) : rawResult;
-        setProductForm(prev => {
-          const updatedUrls = [...prev.imageUrls, safeResult];
+      reader.readAsDataURL(file);
+    });
+  };
+
+  // Main image upload handler — awaits every file before allowing form submit
+  const handleImageUpload = async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    e.target.value = '';
+
+    const token = localStorage.getItem('pik_gh_token') || '';
+    setIsUploadingImages(true);
+    const addedUrls = [];
+    let githubWarned = false;
+
+    try {
+      for (const file of files) {
+        if (token) {
+          const { url, error } = await uploadImageToGitHub(file, token);
+          if (url) {
+            addedUrls.push(url);
+            continue;
+          }
+          if (!githubWarned && error) {
+            githubWarned = true;
+            showToast(`${error} — compressing locally instead.`);
+          }
+        }
+
+        try {
+          const compressedUrl = await processFileLocally(file);
+          addedUrls.push(compressedUrl);
+        } catch (err) {
+          showToast(err?.message || `Skipped ${file.name}`);
+        }
+      }
+
+      if (addedUrls.length > 0) {
+        setProductForm((prev) => {
+          const updatedUrls = [...prev.imageUrls, ...addedUrls];
           return {
             ...prev,
-            imageUrl: prev.imageUrl || updatedUrls[0],
+            imageUrl: updatedUrls[0] || '',
             imageUrls: updatedUrls
           };
         });
-      };
-      img.src = rawResult;
-    };
-    reader.readAsDataURL(file);
+      }
+    } finally {
+      setIsUploadingImages(false);
+    }
   };
 
-  // Main image upload handler — uses GitHub if token is set, local fallback otherwise
-  const handleImageUpload = async (e) => {
-    const files = Array.from(e.target.files);
-    if (files.length === 0) return;
+  const handleRemoveImage = (idxToRemove) => {
+    setProductForm((prev) => {
+      const updatedUrls = prev.imageUrls.filter((_, i) => i !== idxToRemove);
+      return {
+        ...prev,
+        imageUrl: updatedUrls[0] || '',
+        imageUrls: updatedUrls
+      };
+    });
+  };
 
-    // Reset input value to allow unlimited photo picks
-    e.target.value = '';
+  const handleMakePrimaryImage = (idxToPromote) => {
+    setProductForm((prev) => {
+      if (idxToPromote <= 0 || idxToPromote >= prev.imageUrls.length) return prev;
+      const target = prev.imageUrls[idxToPromote];
+      const rest = prev.imageUrls.filter((_, i) => i !== idxToPromote);
+      const updatedUrls = [target, ...rest];
+      return {
+        ...prev,
+        imageUrl: updatedUrls[0] || '',
+        imageUrls: updatedUrls
+      };
+    });
+  };
 
-    const token = localStorage.getItem('pik_gh_token');
-
-    if (token) {
-      setIsSaving(true);
-      for (const file of files) {
-        const url = await uploadImageToGitHub(file, token);
-        if (url) {
-          // Success — full quality GitHub URL stored (tiny, no compression)
-          setProductForm(prev => {
-            const updatedUrls = [...prev.imageUrls, url];
-            return {
-              ...prev,
-              imageUrl: prev.imageUrl || updatedUrls[0],
-              imageUrls: updatedUrls
-            };
-          });
-        } else {
-          // GitHub upload failed — fall back to local compression
-          processFileLocally(file);
-        }
-      }
-      setIsSaving(false);
-    } else {
-      // No GitHub token — use local compression
-      files.forEach(file => processFileLocally(file));
-    }
+  const handleAddWebUrl = () => {
+    const val = webUrlInput.trim();
+    if (!val) return;
+    setProductForm((prev) => {
+      const updatedUrls = prev.imageUrls.includes(val)
+        ? prev.imageUrls
+        : [...prev.imageUrls, val];
+      return {
+        ...prev,
+        imageUrl: updatedUrls[0] || '',
+        imageUrls: updatedUrls
+      };
+    });
+    setWebUrlInput('');
   };
 
   // Forms States
@@ -222,21 +299,24 @@ export default function AdminDashboard() {
 
   const [settingsSuccess, setSettingsSuccess] = useState(false);
 
+  const syncSettingsFormFromContext = () => {
+    setSettingsForm({
+      storeName: settings.storeName,
+      whatsappNumber: settings.whatsappNumber,
+      currency: settings.currency,
+      tagline: settings.tagline,
+      description: settings.description,
+      adminPasscode: settings.adminPasscode,
+      apkUrl: settings.apkUrl || ''
+    });
+  };
+
   // Authentication Handler
   const handleLogin = (e) => {
     e.preventDefault();
     if (loginAdmin(passcode)) {
       setLoginError('');
-      // Initialize setting form with updated settings
-      setSettingsForm({
-        storeName: settings.storeName,
-        whatsappNumber: settings.whatsappNumber,
-        currency: settings.currency,
-        tagline: settings.tagline,
-        description: settings.description,
-        adminPasscode: settings.adminPasscode,
-        apkUrl: settings.apkUrl || ''
-      });
+      syncSettingsFormFromContext();
     } else {
       setLoginError('Invalid passcode. Please try again.');
     }
@@ -253,24 +333,27 @@ export default function AdminDashboard() {
       imageUrls: [],
       inStock: true
     });
+    setWebUrlInput('');
     setImageOption('upload');
     setProductMode('add');
   };
 
   const handleOpenEditProduct = (prod) => {
     setEditingProduct(prod);
-    const resolvedUrls = prod.imageUrls || (prod.imageUrl ? [prod.imageUrl] : []);
+    const resolvedUrls = Array.isArray(prod.imageUrls) && prod.imageUrls.length > 0
+      ? prod.imageUrls.filter(Boolean)
+      : (prod.imageUrl ? [prod.imageUrl] : []);
     setProductForm({
       name: prod.name,
       description: prod.description,
       price: prod.price,
       category: prod.category,
-      imageUrl: prod.imageUrl || '',
+      imageUrl: resolvedUrls[0] || '',
       imageUrls: resolvedUrls,
-      inStock: prod.inStock
+      inStock: prod.inStock !== false
     });
-    
-    // Auto-detect if image is custom uploaded or web URL
+    setWebUrlInput('');
+
     const mainImg = resolvedUrls[0] || '';
     if (mainImg && (mainImg.startsWith('http') || mainImg.startsWith('//'))) {
       setImageOption('url');
@@ -282,29 +365,33 @@ export default function AdminDashboard() {
 
   const handleProductSubmit = async (e) => {
     e.preventDefault();
+    if (isUploadingImages) {
+      showToast('Please wait for photos to finish uploading...');
+      return;
+    }
+
     const parsedPrice = parseFloat(productForm.price) || 0;
-    
-    // Auto-capture URL input if user pasted text into URL box
-    const urlInput = document.getElementById('webImageUrlInput');
-    const pastedUrl = urlInput ? urlInput.value.trim() : '';
+    const pastedUrl = webUrlInput.trim();
 
     let validImageUrls = (productForm.imageUrls || []).filter(Boolean);
     if (pastedUrl && !validImageUrls.includes(pastedUrl)) {
       validImageUrls = [pastedUrl, ...validImageUrls];
     }
 
-    const primaryImageUrl = validImageUrls[0] || productForm.imageUrl || '';
+    const primaryImageUrl = validImageUrls[0] || '';
 
     if (!primaryImageUrl) {
-      alert('Please upload or select at least one photo for the product before saving.');
+      alert('Please upload or add at least one photo for the product before saving.');
       return;
     }
 
     const finalForm = {
       ...productForm,
+      name: productForm.name.trim(),
+      description: productForm.description.trim(),
       price: parsedPrice,
       imageUrl: primaryImageUrl,
-      imageUrls: validImageUrls.length > 0 ? validImageUrls : (primaryImageUrl ? [primaryImageUrl] : [])
+      imageUrls: validImageUrls
     };
 
     setIsSaving(true);
@@ -325,20 +412,25 @@ export default function AdminDashboard() {
     }
 
     if (success) {
+      setWebUrlInput('');
       setProductMode('list');
       setEditingProduct(null);
     }
   };
 
   // Toggle quick in-stock status
-  const handleToggleStock = (prod) => {
-    updateProduct({
-      ...prod,
-      inStock: !prod.inStock
-    });
+  const handleToggleStock = async (prod) => {
+    if (isSaving) return;
+    setIsSaving(true);
+    try {
+      await updateProduct({
+        ...prod,
+        inStock: !prod.inStock
+      });
+    } finally {
+      setIsSaving(false);
+    }
   };
-
-
 
   // Category Add / Rename Handlers
   const handleAddCategorySubmit = async (e) => {
@@ -406,6 +498,14 @@ export default function AdminDashboard() {
     e.preventDefault();
     setIsSaving(true);
     try {
+      const cleanedDbUrl = firebaseUrlInput.trim().replace(/\/+$/, '');
+      if (cleanedDbUrl) {
+        localStorage.setItem('pik_firebase_db_url', cleanedDbUrl);
+      } else {
+        localStorage.removeItem('pik_firebase_db_url');
+      }
+      reconnectCloud();
+
       await updateSettings(settingsForm);
       setSettingsSuccess(true);
       setTimeout(() => setSettingsSuccess(false), 3000);
@@ -416,7 +516,27 @@ export default function AdminDashboard() {
     }
   };
 
-  // If Admin is not logged in, show login page
+  const handlePublishBackup = async () => {
+    setIsSaving(true);
+    try {
+      await publishBackupToGitHub(githubToken);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const filteredAdminProducts = products.filter((prod) => {
+    const matchesCat = adminCategoryFilter === 'All' || prod.category === adminCategoryFilter;
+    const q = adminSearch.trim().toLowerCase();
+    const matchesSearch = !q ||
+      (prod.name || '').toLowerCase().includes(q) ||
+      (prod.description || '').toLowerCase().includes(q) ||
+      (prod.category || '').toLowerCase().includes(q);
+    return matchesCat && matchesSearch;
+  });
+
+  const visibleAdminProducts = filteredAdminProducts.slice(0, adminVisibleCount);
+
   if (!isAdminLoggedIn) {
     return (
       <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 'calc(100vh - 73px)', padding: '2rem' }}>
@@ -469,7 +589,10 @@ export default function AdminDashboard() {
         </button>
         <button
           className={`admin-tab-btn ${activeTab === 'settings' ? 'active' : ''}`}
-          onClick={() => setActiveTab('settings')}
+          onClick={() => {
+            syncSettingsFormFromContext();
+            setActiveTab('settings');
+          }}
         >
           <Settings size={18} />
           <span>Settings</span>
@@ -478,21 +601,117 @@ export default function AdminDashboard() {
 
       {/* Main Content Pane */}
       <main className="admin-content animate-fade">
-        
+        {/* Global Cloud Sync Status Banner */}
+        {cloudStatus === 'not_configured' && (
+          <div style={{
+            marginBottom: '1.5rem',
+            padding: '1rem 1.25rem',
+            borderRadius: 'var(--radius-md)',
+            background: 'rgba(245, 158, 11, 0.1)',
+            border: '1px solid rgba(245, 158, 11, 0.35)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '1rem',
+            flexWrap: 'wrap'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem', flex: 1 }}>
+              <AlertTriangle size={20} style={{ color: '#d97706', flexShrink: 0, marginTop: '2px' }} />
+              <div style={{ fontSize: '0.85rem', lineHeight: 1.5 }}>
+                <strong>Global Real-Time Sync is not connected yet.</strong> Changes currently save on this device only.
+                Go to <strong>Settings → Global Cloud Database</strong> to connect your free Firebase Realtime Database so customers worldwide see every photo &amp; deletion instantly.
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}
+              onClick={() => {
+                syncSettingsFormFromContext();
+                setActiveTab('settings');
+              }}
+            >
+              Setup Cloud Sync
+            </button>
+          </div>
+        )}
+
+        {(cloudStatus === 'error' || pendingSync) && cloudStatus !== 'not_configured' && (
+          <div style={{
+            marginBottom: '1.5rem',
+            padding: '1rem 1.25rem',
+            borderRadius: 'var(--radius-md)',
+            background: 'rgba(239, 68, 68, 0.1)',
+            border: '1px solid rgba(239, 68, 68, 0.35)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '1rem',
+            flexWrap: 'wrap'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', fontSize: '0.85rem' }}>
+              <AlertTriangle size={18} style={{ color: '#ef4444', flexShrink: 0 }} />
+              <span>
+                <strong>Cloud Sync Issue:</strong> {cloudError || 'Changes are saved locally and waiting to sync.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}
+              onClick={retryCloudSync}
+              disabled={isSyncing}
+            >
+              <RefreshCw size={14} className={isSyncing ? 'animate-spin' : ''} />
+              <span>Retry Sync</span>
+            </button>
+          </div>
+        )}
+
+        {cloudStatus === 'connected' && !pendingSync && (
+          <div style={{
+            marginBottom: '1.25rem',
+            padding: '0.6rem 1rem',
+            borderRadius: 'var(--radius-md)',
+            background: 'rgba(37, 211, 102, 0.08)',
+            border: '1px solid rgba(37, 211, 102, 0.25)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.5rem',
+            fontSize: '0.82rem',
+            color: '#15803d',
+            fontWeight: 500
+          }}>
+            <Wifi size={15} />
+            <span>Global Real-Time Sync Active — updates push live to all visitors worldwide.</span>
+          </div>
+        )}
+
         {/* Products Tab */}
         {activeTab === 'products' && (
           <div>
-            <div className="admin-tab-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="admin-tab-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
               <span>Catalog Management</span>
               {productMode === 'list' && (
-                <div style={{ display: 'flex', gap: '0.75rem' }}>
-                  <button 
-                    className="btn btn-secondary" 
+                <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+                  {githubToken && (
+                    <button
+                      className="btn btn-secondary"
+                      onClick={handlePublishBackup}
+                      disabled={isSyncing || isSaving}
+                      title="Save a backup snapshot to GitHub repository"
+                    >
+                      <UploadCloud size={16} />
+                      <span>Backup to GitHub</span>
+                    </button>
+                  )}
+                  <button
+                    className="btn btn-secondary"
                     onClick={() => fetchCloudData()}
                     disabled={isSyncing || isSaving}
                     title="Pull latest data from cloud"
                   >
-                    <RefreshCw size={16} className={isSyncing ? "animate-spin" : ""} />
+                    <RefreshCw size={16} className={isSyncing ? 'animate-spin' : ''} />
                     <span>{isSyncing ? 'Syncing...' : 'Sync from Cloud'}</span>
                   </button>
                   <button className="btn btn-primary" onClick={handleOpenAddProduct} disabled={isSyncing || isSaving}>
@@ -513,82 +732,141 @@ export default function AdminDashboard() {
                   </button>
                 </div>
               ) : (
-                <div className="admin-table-wrap">
-                  <table className="admin-table">
-                    <thead>
-                      <tr>
-                        <th>Image</th>
-                        <th>Name</th>
-                        <th>Category</th>
-                        <th>Price</th>
-                        <th>Stock Status</th>
-                        <th style={{ textAlign: 'center' }}>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {products.map((prod) => (
-                        <tr key={prod.id} className="admin-table-row">
-                          <td>
-                            <img
-                              src={prod.imageUrl || 'https://images.unsplash.com/photo-1515562141207-7a88fb7ce338?auto=format&fit=crop&q=80&w=100'}
-                              alt={prod.name}
-                              className="admin-table-img"
-                            />
-                          </td>
-                          <td>
-                            <strong style={{ display: 'block', color: 'var(--text-primary)' }}>{prod.name}</strong>
-                            <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: '-webkit-box', WebkitLineClamp: 1, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-                              {prod.description}
-                            </span>
-                          </td>
-                          <td>
-                            <span className="category-pill" style={{ fontSize: '0.75rem', padding: '0.25rem 0.625rem', border: 'none', background: 'rgba(255,255,255,0.05)' }}>
-                              {prod.category}
-                            </span>
-                          </td>
-                          <td style={{ fontWeight: '600' }}>
-                            {settings.currency}{prod.price}
-                          </td>
-                          <td>
-                            <button
-                              onClick={() => handleToggleStock(prod)}
-                              className={`btn ${prod.inStock ? 'btn-secondary' : 'btn-primary'}`}
-                              style={{ 
-                                padding: '0.25rem 0.75rem', 
-                                fontSize: '0.75rem', 
-                                background: prod.inStock ? 'rgba(37, 211, 102, 0.1)' : 'rgba(239, 68, 68, 0.1)', 
-                                border: `1px solid ${prod.inStock ? 'rgba(37, 211, 102, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
-                                color: prod.inStock ? 'var(--accent-whatsapp)' : '#f87171',
-                                width: '100px'
-                              }}
-                            >
-                              {prod.inStock ? 'In Stock' : 'Out of Stock'}
-                            </button>
-                          </td>
-                          <td style={{ textAlign: 'center' }}>
-                            <div style={{ display: 'inline-flex', gap: '0.5rem' }}>
-                              <button 
-                                className="icon-btn icon-btn-edit" 
-                                onClick={() => handleOpenEditProduct(prod)}
-                                title="Edit Product"
-                              >
-                                <Edit size={16} />
-                              </button>
-                              <button 
-                                className="icon-btn icon-btn-danger" 
-                                onClick={() => handleDeleteProduct(prod.id)}
-                                title="Delete Product"
-                                disabled={isSaving}
-                              >
-                                <Trash2 size={16} />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
+                <>
+                  <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <div className="search-input-wrap" style={{ flex: '1 1 240px' }}>
+                      <Search className="search-icon" size={16} />
+                      <input
+                        type="text"
+                        placeholder="Search products by name, category..."
+                        value={adminSearch}
+                        onChange={(e) => {
+                          setAdminSearch(e.target.value);
+                          setAdminVisibleCount(ADMIN_PAGE_SIZE);
+                        }}
+                        className="search-input"
+                      />
+                    </div>
+                    <select
+                      value={adminCategoryFilter}
+                      onChange={(e) => {
+                        setAdminCategoryFilter(e.target.value);
+                        setAdminVisibleCount(ADMIN_PAGE_SIZE);
+                      }}
+                      className="form-control"
+                      style={{ width: 'auto', minWidth: '160px', marginBottom: 0 }}
+                    >
+                      <option value="All">All Categories ({products.length})</option>
+                      {categories.map((cat) => (
+                        <option key={cat} value={cat}>{cat}</option>
                       ))}
-                    </tbody>
-                  </table>
-                </div>
+                    </select>
+                  </div>
+
+                  <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: '0.75rem' }}>
+                    Showing <strong>{visibleAdminProducts.length}</strong> of <strong>{filteredAdminProducts.length}</strong> products
+                  </div>
+
+                  <div className="admin-table-wrap">
+                    <table className="admin-table">
+                      <thead>
+                        <tr>
+                          <th>Image</th>
+                          <th>Name</th>
+                          <th>Category</th>
+                          <th>Price</th>
+                          <th>Stock Status</th>
+                          <th style={{ textAlign: 'center' }}>Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleAdminProducts.map((prod) => {
+                          const thumbUrl = prod.imageUrl || (prod.imageUrls && prod.imageUrls[0]) || '';
+                          return (
+                            <tr key={prod.id} className="admin-table-row">
+                              <td>
+                                {thumbUrl ? (
+                                  <img
+                                    src={thumbUrl}
+                                    alt={prod.name}
+                                    className="admin-table-img"
+                                    loading="lazy"
+                                  />
+                                ) : (
+                                  <div className="admin-table-img" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.65rem', color: 'var(--text-muted)', background: 'var(--bg-tertiary)' }}>
+                                    No img
+                                  </div>
+                                )}
+                              </td>
+                              <td>
+                                <strong style={{ display: 'block', color: 'var(--text-primary)' }}>{prod.name}</strong>
+                                <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: '-webkit-box', WebkitLineClamp: 1, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                                  {prod.description}
+                                </span>
+                              </td>
+                              <td>
+                                <span className="category-pill" style={{ fontSize: '0.75rem', padding: '0.25rem 0.625rem', border: 'none', background: 'rgba(255,255,255,0.05)' }}>
+                                  {prod.category}
+                                </span>
+                              </td>
+                              <td style={{ fontWeight: '600' }}>
+                                {settings.currency}{prod.price}
+                              </td>
+                              <td>
+                                <button
+                                  onClick={() => handleToggleStock(prod)}
+                                  disabled={isSaving}
+                                  className={`btn ${prod.inStock ? 'btn-secondary' : 'btn-primary'}`}
+                                  style={{
+                                    padding: '0.25rem 0.75rem',
+                                    fontSize: '0.75rem',
+                                    background: prod.inStock ? 'rgba(37, 211, 102, 0.1)' : 'rgba(239, 68, 68, 0.1)',
+                                    border: `1px solid ${prod.inStock ? 'rgba(37, 211, 102, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
+                                    color: prod.inStock ? 'var(--accent-whatsapp)' : '#f87171',
+                                    width: '100px'
+                                  }}
+                                >
+                                  {prod.inStock ? 'In Stock' : 'Out of Stock'}
+                                </button>
+                              </td>
+                              <td style={{ textAlign: 'center' }}>
+                                <div style={{ display: 'inline-flex', gap: '0.5rem' }}>
+                                  <button
+                                    className="icon-btn icon-btn-edit"
+                                    onClick={() => handleOpenEditProduct(prod)}
+                                    title="Edit Product"
+                                  >
+                                    <Edit size={16} />
+                                  </button>
+                                  <button
+                                    className="icon-btn icon-btn-danger"
+                                    onClick={() => handleDeleteProduct(prod.id)}
+                                    title="Delete Product"
+                                    disabled={isSaving}
+                                  >
+                                    <Trash2 size={16} />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {adminVisibleCount < filteredAdminProducts.length && (
+                    <div style={{ display: 'flex', justifyContent: 'center', marginTop: '1.25rem' }}>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => setAdminVisibleCount((c) => c + ADMIN_PAGE_SIZE)}
+                      >
+                        Load More ({filteredAdminProducts.length - visibleAdminProducts.length} remaining)
+                      </button>
+                    </div>
+                  )}
+                </>
               )
             ) : (
               /* Add / Edit Form */
@@ -597,7 +875,7 @@ export default function AdminDashboard() {
                   <h3 style={{ fontSize: '1.25rem', fontFamily: 'var(--font-serif)' }}>
                     {productMode === 'add' ? 'Add New Product' : `Edit: ${editingProduct?.name}`}
                   </h3>
-                  <button className="icon-btn" onClick={() => setProductMode('list')}>
+                  <button type="button" className="icon-btn" onClick={() => setProductMode('list')}>
                     <X size={20} />
                   </button>
                 </div>
@@ -609,7 +887,7 @@ export default function AdminDashboard() {
                       type="text"
                       value={productForm.name}
                       onChange={(e) => setProductForm({ ...productForm, name: e.target.value })}
-                      placeholder="e.g. Royal Emerald Pendant"
+                      placeholder="e.g. Designer Saree Cover"
                       className="form-control"
                       required
                     />
@@ -656,8 +934,7 @@ export default function AdminDashboard() {
 
                   <div className="form-group" style={{ border: '1px solid var(--border-color)', padding: '1.25rem', borderRadius: 'var(--radius-md)', marginBottom: '1.5rem', background: 'rgba(255,255,255,0.01)' }}>
                     <label className="form-label" style={{ marginBottom: '1rem', display: 'block' }}>Product Image</label>
-                    
-                    {/* Toggle Selector */}
+
                     <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem', background: 'var(--bg-primary)', padding: '0.25rem', borderRadius: 'var(--radius-sm)' }}>
                       <button
                         type="button"
@@ -677,21 +954,24 @@ export default function AdminDashboard() {
                       </button>
                     </div>
 
-                    {/* Image Option Content */}
                     {imageOption === 'upload' ? (
                       <div>
                         <label className="upload-dropzone">
                           <UploadCloud className="upload-dropzone-icon" size={32} />
                           <div>
-                            <p style={{ fontSize: '0.9rem', fontWeight: '600', color: 'var(--text-primary)' }}>Tap to open Gallery &amp; pick photos</p>
-                            <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>Images are auto-cropped &amp; fitted. Select multiple.</p>
+                            <p style={{ fontSize: '0.9rem', fontWeight: '600', color: 'var(--text-primary)' }}>
+                              {isUploadingImages ? 'Processing & uploading photos...' : 'Tap to open Gallery & pick photos'}
+                            </p>
+                            <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>
+                              Images are auto-fitted &amp; synced. Select multiple.
+                            </p>
                           </div>
-                          {/* No `capture` attribute → opens Gallery/Files picker by default on mobile */}
                           <input
                             type="file"
                             accept="image/*"
                             onChange={handleImageUpload}
                             className="hidden-file-input"
+                            disabled={isUploadingImages || isSaving}
                             multiple
                           />
                         </label>
@@ -700,7 +980,8 @@ export default function AdminDashboard() {
                       <div style={{ display: 'flex', gap: '0.5rem' }}>
                         <input
                           type="url"
-                          id="webImageUrlInput"
+                          value={webUrlInput}
+                          onChange={(e) => setWebUrlInput(e.target.value)}
                           placeholder="https://images.unsplash.com/photo-..."
                           className="form-control"
                           style={{ marginBottom: 0 }}
@@ -709,17 +990,7 @@ export default function AdminDashboard() {
                           type="button"
                           className="btn btn-primary"
                           style={{ whiteSpace: 'nowrap', padding: '0 1.25rem' }}
-                          onClick={() => {
-                            const input = document.getElementById('webImageUrlInput');
-                            const val = input ? input.value.trim() : '';
-                            if (val) {
-                              setProductForm(prev => ({
-                                ...prev,
-                                imageUrls: [...prev.imageUrls, val]
-                              }));
-                              input.value = '';
-                            }
-                          }}
+                          onClick={handleAddWebUrl}
                         >
                           Add URL
                         </button>
@@ -732,9 +1003,9 @@ export default function AdminDashboard() {
                         <span style={{ fontSize: '0.8rem', fontWeight: '600', color: 'var(--text-primary)', display: 'block', marginBottom: '0.75rem' }}>
                           Product Photos ({productForm.imageUrls.length}) - First photo is primary catalog image
                         </span>
-                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(80px, 1fr))', gap: '0.75rem' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(84px, 1fr))', gap: '0.75rem' }}>
                           {productForm.imageUrls.map((url, idx) => (
-                            <div key={idx} style={{ position: 'relative', aspectRatio: '1/1', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', overflow: 'hidden' }}>
+                            <div key={`${idx}-${url.slice(-20)}`} style={{ position: 'relative', aspectRatio: '1/1', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', overflow: 'hidden' }}>
                               <img
                                 src={url}
                                 alt={`Preview ${idx + 1}`}
@@ -744,9 +1015,9 @@ export default function AdminDashboard() {
                                 type="button"
                                 style={{
                                   position: 'absolute',
-                                  top: '2px',
-                                  right: '2px',
-                                  background: 'rgba(239, 68, 68, 0.9)',
+                                  top: '3px',
+                                  right: '3px',
+                                  background: 'rgba(239, 68, 68, 0.92)',
                                   color: '#fff',
                                   border: 'none',
                                   borderRadius: '50%',
@@ -756,24 +1027,43 @@ export default function AdminDashboard() {
                                   alignItems: 'center',
                                   justifyContent: 'center',
                                   cursor: 'pointer',
-                                  fontSize: '10px',
+                                  fontSize: '12px',
                                   fontWeight: 'bold',
                                   lineHeight: '1'
                                 }}
-                                onClick={() => {
-                                  setProductForm(prev => ({
-                                    ...prev,
-                                    imageUrls: prev.imageUrls.filter((_, i) => i !== idx)
-                                  }));
-                                }}
+                                onClick={() => handleRemoveImage(idx)}
                                 title="Remove photo"
                               >
                                 &times;
                               </button>
-                              {idx === 0 && (
-                                <span style={{ position: 'absolute', bottom: 0, left: 0, right: 0, background: 'rgba(128, 44, 92, 0.85)', color: '#fff', fontSize: '8px', textAlign: 'center', padding: '2px 0', fontWeight: 'bold' }}>
+                              {idx === 0 ? (
+                                <span style={{ position: 'absolute', bottom: 0, left: 0, right: 0, background: 'rgba(128, 44, 92, 0.88)', color: '#fff', fontSize: '9px', textAlign: 'center', padding: '2px 0', fontWeight: 'bold' }}>
                                   Primary
                                 </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleMakePrimaryImage(idx)}
+                                  title="Set as Primary photo"
+                                  style={{
+                                    position: 'absolute',
+                                    bottom: 0,
+                                    left: 0,
+                                    right: 0,
+                                    background: 'rgba(0,0,0,0.65)',
+                                    color: '#fff',
+                                    border: 'none',
+                                    fontSize: '9px',
+                                    padding: '2px 0',
+                                    cursor: 'pointer',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: '2px'
+                                  }}
+                                >
+                                  <Star size={9} /> Set Primary
+                                </button>
                               )}
                             </div>
                           ))}
@@ -796,11 +1086,9 @@ export default function AdminDashboard() {
                     </label>
                   </div>
 
-
-
                   <div style={{ display: 'flex', gap: '1rem', marginTop: '2.5rem' }}>
-                    <button type="submit" className="btn btn-primary" style={{ flex: 1 }} disabled={isSaving}>
-                      {isSaving ? 'Saving...' : 'Save Product'}
+                    <button type="submit" className="btn btn-primary" style={{ flex: 1 }} disabled={isSaving || isUploadingImages}>
+                      {isUploadingImages ? 'Uploading Photos...' : isSaving ? 'Saving & Syncing...' : 'Save Product'}
                     </button>
                     <button type="button" className="btn btn-secondary" onClick={() => setProductMode('list')} disabled={isSaving}>
                       Cancel
@@ -820,7 +1108,6 @@ export default function AdminDashboard() {
             </div>
 
             <div className="category-manager-grid">
-              {/* Add category form */}
               <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-lg)', padding: '2rem' }}>
                 <h3 style={{ fontSize: '1.15rem', fontFamily: 'var(--font-serif)', marginBottom: '1.5rem' }}>Create Category</h3>
                 <form onSubmit={handleAddCategorySubmit}>
@@ -842,7 +1129,6 @@ export default function AdminDashboard() {
                 </form>
               </div>
 
-              {/* Category list */}
               <div>
                 <h3 style={{ fontSize: '1.15rem', fontFamily: 'var(--font-serif)', marginBottom: '1.5rem' }}>Manage Categories</h3>
                 {categories.length === 0 ? (
@@ -863,10 +1149,10 @@ export default function AdminDashboard() {
                               style={{ padding: '0.35rem 0.75rem', fontSize: '0.875rem' }}
                               autoFocus
                             />
-                            <button className="icon-btn icon-btn-edit" onClick={handleSaveRenameCategory} style={{ color: 'var(--accent-whatsapp)' }}>
+                            <button type="button" className="icon-btn icon-btn-edit" onClick={handleSaveRenameCategory} style={{ color: 'var(--accent-whatsapp)' }}>
                               <Check size={16} />
                             </button>
-                            <button className="icon-btn" onClick={() => setRenamingCat(null)}>
+                            <button type="button" className="icon-btn" onClick={() => setRenamingCat(null)}>
                               <X size={16} />
                             </button>
                           </div>
@@ -874,15 +1160,15 @@ export default function AdminDashboard() {
                           <>
                             <span className="category-item-name">{cat}</span>
                             <div className="category-actions">
-                              <button 
-                                className="icon-btn icon-btn-edit" 
+                              <button
+                                className="icon-btn icon-btn-edit"
                                 onClick={() => handleStartRenameCategory(cat)}
                                 title="Rename Category"
                               >
                                 <Edit size={14} />
                               </button>
-                              <button 
-                                className="icon-btn icon-btn-danger" 
+                              <button
+                                className="icon-btn icon-btn-danger"
                                 onClick={() => handleDeleteCategory(cat)}
                                 title="Delete Category"
                                 disabled={isSaving}
@@ -983,7 +1269,7 @@ export default function AdminDashboard() {
                     placeholder="https://drive.google.com/uc?id=... or https://example.com/app.apk"
                     className="form-control"
                   />
-                  <p className="form-hint">Paste a link to your hosted .apk file (Google Drive, Dropbox, Cloud storage) if you wish to offer a direct APK download.</p>
+                  <p className="form-hint">Paste a link to your hosted .apk file if you wish to offer a direct APK download.</p>
                 </div>
 
                 <div className="form-group" style={{ borderTop: '1px solid var(--border-color)', marginTop: '2rem', paddingTop: '1.5rem' }}>
@@ -998,10 +1284,30 @@ export default function AdminDashboard() {
                   />
                 </div>
 
-                {/* GitHub Image Token — enables full-quality, no-compression image uploads */}
+                {/* Global Real-Time Cloud DB (Firebase Realtime Database) */}
+                <div className="form-group" style={{ borderTop: '1px solid var(--border-color)', marginTop: '2rem', paddingTop: '1.5rem' }}>
+                  <label className="form-label" style={{ color: 'var(--accent-gold)', fontSize: '0.95rem' }}>
+                    Global Real-Time Cloud Database (Firebase RTDB URL)
+                  </label>
+                  <input
+                    type="url"
+                    value={firebaseUrlInput}
+                    onChange={(e) => setFirebaseUrlInput(e.target.value)}
+                    placeholder="https://your-project-default-rtdb.firebaseio.com"
+                    className="form-control"
+                  />
+                  <div style={{ marginTop: '0.75rem', padding: '0.875rem 1rem', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: '1.65' }}>
+                    <strong style={{ color: 'var(--text-secondary)' }}>For instant updates to customers abroad &amp; all devices:</strong><br />
+                    1. Create a free Firebase project at <strong>console.firebase.google.com</strong><br />
+                    2. Go to <strong>Build → Realtime Database → Create Database</strong> (Start in test mode or allow read/write)<br />
+                    3. Copy your <code>https://...firebaseio.com</code> URL and set it in <code>src/config/cloudConfig.js</code> (or <code>VITE_FIREBASE_DB_URL</code>) so every visitor worldwide connects automatically.
+                  </div>
+                </div>
+
+                {/* GitHub Image Token */}
                 <div className="form-group" style={{ borderTop: '1px solid var(--border-color)', marginTop: '2rem', paddingTop: '1.5rem' }}>
                   <label className="form-label" style={{ color: 'var(--accent-coral)', fontSize: '0.95rem' }}>
-                    🖼️ GitHub Image Token — Crystal-Clear Photos
+                    GitHub Image Token — Crystal-Clear Photos &amp; Repo Backup
                   </label>
                   <input
                     type="password"
@@ -1017,23 +1323,21 @@ export default function AdminDashboard() {
                   <div style={{ marginTop: '0.75rem', padding: '0.875rem 1rem', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: '1.65' }}>
                     {githubToken ? (
                       <span style={{ color: 'var(--accent-whatsapp)' }}>
-                        ✅ Token active — new image uploads will be stored at <strong>100% original quality</strong> on GitHub CDN.
+                        Token active — new image uploads will be stored at <strong>100% original quality</strong> on GitHub.
                       </span>
                     ) : (
                       <>
-                        <strong style={{ color: 'var(--text-secondary)' }}>One-time setup for HD images (no blur ever):</strong><br />
+                        <strong style={{ color: 'var(--text-secondary)' }}>Optional setup for full-resolution GitHub image hosting:</strong><br />
                         1. Open <strong>github.com/settings/tokens</strong><br />
-                        2. Click <strong>Generate new token (classic)</strong><br />
-                        3. Select scope: <strong>repo</strong> (full control)<br />
-                        4. Click Generate → copy the <strong>ghp_...</strong> token<br />
-                        5. Paste it above and save. Done! 🎉
+                        2. Generate a token with <strong>repo</strong> scope<br />
+                        3. Paste it above.
                       </>
                     )}
                   </div>
                 </div>
 
                 <button type="submit" className="btn btn-primary" style={{ width: '100%', marginTop: '1.5rem' }} disabled={isSaving}>
-                  <RefreshCw size={16} className={isSaving ? "animate-spin" : ""} />
+                  <RefreshCw size={16} className={isSaving ? 'animate-spin' : ''} />
                   <span>{isSaving ? 'Updating...' : 'Update and Save settings'}</span>
                 </button>
               </form>

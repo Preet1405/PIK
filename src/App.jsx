@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { StoreProvider } from './context/StoreContext';
 import Navbar from './components/Navbar';
 import Storefront from './pages/Storefront';

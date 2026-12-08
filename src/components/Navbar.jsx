@@ -1,10 +1,10 @@
-import React, { useContext } from 'react';
-import { StoreContext } from '../context/StoreContext';
+import { useContext } from 'react';
+import { StoreContext } from '../context/storeContextValue';
 import { ShieldCheck, LogOut, Cloud } from 'lucide-react';
 import logoImg from '../assets/logo.jpg';
 
 export default function Navbar({ currentView, onNavigate }) {
-  const { settings, isAdminLoggedIn, logoutAdmin, isSyncing } = useContext(StoreContext);
+  const { isAdminLoggedIn, logoutAdmin, isSyncing, cloudStatus } = useContext(StoreContext);
 
   const handleLogout = () => {
     logoutAdmin();
@@ -47,10 +47,10 @@ export default function Navbar({ currentView, onNavigate }) {
           </div>
 
           <div className="navbar-actions">
-            {isSyncing && (
-              <div className="sync-badge" title="Globally Synchronized Database active">
-                <Cloud size={12} className="animate-pulse" style={{ color: 'var(--accent-coral)' }} />
-                <span>Synced</span>
+            {(isSyncing || cloudStatus === 'connected') && (
+              <div className="sync-badge" title={isSyncing ? 'Synchronizing with cloud...' : 'Live global sync active'}>
+                <Cloud size={12} className={isSyncing ? 'animate-pulse' : ''} style={{ color: cloudStatus === 'connected' ? 'var(--accent-whatsapp)' : 'var(--accent-coral)' }} />
+                <span>{isSyncing ? 'Syncing' : 'Live'}</span>
               </div>
             )}
 

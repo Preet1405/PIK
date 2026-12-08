@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pik-bags-cache-v6';
+const CACHE_NAME = 'pik-bags-cache-v7';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -25,6 +25,7 @@ self.addEventListener('activate', (event) => {
           if (key !== CACHE_NAME) {
             return caches.delete(key);
           }
+          return Promise.resolve();
         })
       );
     })
@@ -34,6 +35,14 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+
+  const url = new URL(event.request.url);
+
+  // Never intercept cross-origin requests (Firebase SSE/REST, GitHub, Unsplash) or dynamic store.json
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/data/')) {
+    return;
+  }
+
   event.respondWith(
     fetch(event.request).catch(() => {
       return caches.match(event.request);

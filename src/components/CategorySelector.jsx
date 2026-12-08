@@ -1,5 +1,5 @@
-import React, { useContext } from 'react';
-import { StoreContext } from '../context/StoreContext';
+import { useContext } from 'react';
+import { StoreContext } from '../context/storeContextValue';
 
 export default function CategorySelector({ selectedCategory, onSelectCategory }) {
   const { categories, products } = useContext(StoreContext);

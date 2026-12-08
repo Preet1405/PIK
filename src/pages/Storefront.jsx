@@ -1,67 +1,62 @@
-import React, { useState, useContext, useEffect } from 'react';
-import { StoreContext } from '../context/StoreContext';
+import { useState, useContext, useEffect } from 'react';
+import { StoreContext } from '../context/storeContextValue';
 import Hero from '../components/Hero';
 import CategorySelector from '../components/CategorySelector';
 import ProductCard from '../components/ProductCard';
 import ProductModal from '../components/ProductModal';
-import { 
-  Search, 
-  ArrowUpDown, 
-  Sparkles, 
-  Mail, 
-  PhoneCall, 
-  MessageSquare, 
-  MapPin, 
-  ExternalLink,
-  ArrowLeft 
+import {
+  Search,
+  ArrowUpDown,
+  Sparkles,
+  Mail,
+  PhoneCall,
+  MessageSquare,
+  MapPin,
+  ExternalLink
 } from 'lucide-react';
 
+const PAGE_SIZE = 24;
+
+const getInitialProductIdFromUrl = () => {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('product') || null;
+};
+
 export default function Storefront() {
-  const { products, settings, isAdminLoggedIn } = useContext(StoreContext);
+  const { products, settings } = useContext(StoreContext);
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedProduct, setSelectedProduct] = useState(null);
+  const [selectedProductId, setSelectedProductId] = useState(getInitialProductIdFromUrl);
   const [priceSort, setPriceSort] = useState('default');
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
-  // Handle URL deep linking for products
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const productId = params.get('product');
-    if (productId && products.length > 0) {
-      const prod = products.find(p => p.id === productId);
-      if (prod) {
-        setSelectedProduct(prod);
-        window.scrollTo({ top: 0, behavior: 'instant' });
-      }
-    }
-  }, [products]);
+  // Always derive live product from latest synced products list
+  const selectedProduct = selectedProductId
+    ? products.find((p) => p.id === selectedProductId) || null
+    : null;
 
   // Handle browser Back/Forward navigation (PopState)
   useEffect(() => {
     const handlePopState = () => {
       const params = new URLSearchParams(window.location.search);
       const productId = params.get('product');
-      if (productId && products.length > 0) {
-        const prod = products.find(p => p.id === productId);
-        if (prod) {
-          setSelectedProduct(prod);
-          window.scrollTo({ top: 0, behavior: 'instant' });
-          return;
-        }
+      setSelectedProductId(productId || null);
+      if (productId) {
+        window.scrollTo({ top: 0, behavior: 'instant' });
       }
-      setSelectedProduct(null);
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [products]);
+  }, []);
 
   // Handle Navbar clicks or internal hash changes
   useEffect(() => {
     const handleHashChange = () => {
-      setSelectedProduct(null);
+      setSelectedProductId(null);
       const params = new URLSearchParams(window.location.search);
       if (params.has('product')) {
-        const newUrl = window.location.protocol + "//" + window.location.host + window.location.pathname + window.location.hash;
+        const newUrl = window.location.protocol + '//' + window.location.host + window.location.pathname + window.location.hash;
         window.history.pushState({ path: newUrl }, '', newUrl);
       }
     };
@@ -70,15 +65,15 @@ export default function Storefront() {
   }, []);
 
   const handleViewProduct = (product) => {
-    setSelectedProduct(product);
-    const newUrl = window.location.protocol + "//" + window.location.host + window.location.pathname + `?product=${product.id}`;
+    setSelectedProductId(product.id);
+    const newUrl = window.location.protocol + '//' + window.location.host + window.location.pathname + `?product=${product.id}`;
     window.history.pushState({ path: newUrl }, '', newUrl);
     window.scrollTo({ top: 0, behavior: 'instant' });
   };
 
   const handleCloseModal = () => {
-    setSelectedProduct(null);
-    const newUrl = window.location.protocol + "//" + window.location.host + window.location.pathname;
+    setSelectedProductId(null);
+    const newUrl = window.location.protocol + '//' + window.location.host + window.location.pathname;
     window.history.pushState({ path: newUrl }, '', newUrl);
     setTimeout(() => {
       const el = document.getElementById('products');
@@ -90,17 +85,35 @@ export default function Storefront() {
 
   // Filter products
   const filteredProducts = products
-    .filter(product => {
+    .filter((product) => {
       const matchesCategory = selectedCategory === 'All' || product.category === selectedCategory;
-      const matchesSearch = product.name.toLowerCase().includes(searchQuery.toLowerCase()) || 
-                            product.description.toLowerCase().includes(searchQuery.toLowerCase());
+      const matchesSearch = (product.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
+        (product.description || '').toLowerCase().includes(searchQuery.toLowerCase());
       return matchesCategory && matchesSearch;
     })
     .sort((a, b) => {
       if (priceSort === 'low-to-high') return a.price - b.price;
       if (priceSort === 'high-to-low') return b.price - a.price;
-      return 0; // default order
+      return 0;
     });
+
+  const visibleProducts = filteredProducts.slice(0, visibleCount);
+  const hasMoreProducts = visibleCount < filteredProducts.length;
+
+  const handleCategoryChange = (cat) => {
+    setSelectedCategory(cat);
+    setVisibleCount(PAGE_SIZE);
+  };
+
+  const handleSearchChange = (val) => {
+    setSearchQuery(val);
+    setVisibleCount(PAGE_SIZE);
+  };
+
+  const handleSortChange = (val) => {
+    setPriceSort(val);
+    setVisibleCount(PAGE_SIZE);
+  };
 
   const handleContactAction = (type) => {
     if (type === 'email') {
@@ -113,8 +126,6 @@ export default function Storefront() {
       window.open('https://maps.app.goo.gl/5MZBfiAMHytTAoQM8?g_st=ic', '_blank');
     }
   };
-
-
 
   if (selectedProduct) {
     return (
@@ -136,10 +147,8 @@ export default function Storefront() {
 
   return (
     <div className="storefront-page animate-fade">
-      {/* Home / Hero Section */}
       <Hero />
 
-      {/* Products Catalog Section */}
       <section id="products" className="section-container">
         <div className="catalog-header animate-scale">
           <div className="search-container">
@@ -149,14 +158,14 @@ export default function Storefront() {
                 type="text"
                 placeholder="Search bags, sleeves, custom covers..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => handleSearchChange(e.target.value)}
                 className="search-input"
               />
             </div>
             {searchQuery && (
-              <button 
-                className="btn btn-secondary" 
-                onClick={() => setSearchQuery('')}
+              <button
+                className="btn btn-secondary"
+                onClick={() => handleSearchChange('')}
                 style={{ padding: '0.5rem 1rem' }}
               >
                 Clear
@@ -168,7 +177,7 @@ export default function Storefront() {
             <ArrowUpDown size={16} style={{ color: 'var(--text-secondary)' }} />
             <select
               value={priceSort}
-              onChange={(e) => setPriceSort(e.target.value)}
+              onChange={(e) => handleSortChange(e.target.value)}
               className="form-control"
               style={{ width: 'auto', padding: '0.5rem 2.5rem 0.5rem 1rem', borderRadius: 'var(--radius-md)', backgroundPosition: 'right 0.75rem center' }}
             >
@@ -181,7 +190,7 @@ export default function Storefront() {
 
         <CategorySelector
           selectedCategory={selectedCategory}
-          onSelectCategory={setSelectedCategory}
+          onSelectCategory={handleCategoryChange}
         />
 
         {filteredProducts.length === 0 ? (
@@ -194,32 +203,50 @@ export default function Storefront() {
                 setSelectedCategory('All');
                 setSearchQuery('');
                 setPriceSort('default');
+                setVisibleCount(PAGE_SIZE);
               }}
             >
               Reset Filters
             </button>
           </div>
         ) : (
-          <div className="products-grid">
-            {filteredProducts.map((product) => (
-              <ProductCard
-                key={product.id}
-                product={product}
-                onViewDetails={handleViewProduct}
-              />
-            ))}
-          </div>
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+              <span>
+                Showing <strong>{visibleProducts.length}</strong> of <strong>{filteredProducts.length}</strong> products
+              </span>
+            </div>
+            <div className="products-grid">
+              {visibleProducts.map((product) => (
+                <ProductCard
+                  key={product.id}
+                  product={product}
+                  onViewDetails={handleViewProduct}
+                />
+              ))}
+            </div>
+            {hasMoreProducts && (
+              <div style={{ display: 'flex', justifyContent: 'center', marginTop: '2.25rem' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ borderRadius: 'var(--radius-full)', padding: '0.8rem 2rem', fontWeight: 600 }}
+                  onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                >
+                  Load More Products ({filteredProducts.length - visibleProducts.length} remaining)
+                </button>
+              </div>
+            )}
+          </>
         )}
       </section>
 
-      {/* Contact Section */}
       <section id="contact" className="section-container" style={{ borderTop: '1px solid var(--border-color)' }}>
         <div className="section-title-wrap">
           <h2 className="section-title">Get In Touch</h2>
         </div>
 
         <div className="contact-grid">
-          {/* Contact Cards */}
           <div className="contact-cards-container">
             <div className="contact-card" onClick={() => handleContactAction('whatsapp')}>
               <div className="contact-card-icon-wrap" style={{ background: 'rgba(37, 211, 102, 0.1)', color: 'var(--accent-whatsapp)' }}>
@@ -251,9 +278,8 @@ export default function Storefront() {
             </div>
           </div>
 
-          {/* Embedded Google Map */}
           <div className="contact-map-card">
-            <iframe 
+            <iframe
               src="https://maps.google.com/maps?q=Sachin+Novelty+Avishkar+Towers+Borivali+West+Mumbai&t=&z=16&ie=UTF8&iwloc=&output=embed"
               className="contact-map-iframe"
               allowFullScreen=""
@@ -261,8 +287,8 @@ export default function Storefront() {
               referrerPolicy="no-referrer-when-downgrade"
               title="PIK Location Map"
             />
-            <button 
-              className="btn btn-secondary" 
+            <button
+              className="btn btn-secondary"
               onClick={() => handleContactAction('map')}
               style={{ width: '100%' }}
             >
@@ -273,7 +299,6 @@ export default function Storefront() {
         </div>
       </section>
 
-      {/* Footer */}
       <footer className="footer">
         <p className="footer-text">
           &copy; {new Date().getFullYear()} <strong>{settings.storeName}</strong>. All rights reserved.

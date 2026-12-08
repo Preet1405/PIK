@@ -1,6 +1,6 @@
-import React, { useState, useContext } from 'react';
-import { StoreContext } from '../context/StoreContext';
-import { ArrowRight, Download, Smartphone } from 'lucide-react';
+import { useState, useContext } from 'react';
+import { StoreContext } from '../context/storeContextValue';
+import { ArrowRight, Smartphone } from 'lucide-react';
 import AppInstallModal from './AppInstallModal';
 
 export default function Hero() {

@@ -1,11 +1,8 @@
-import React, { createContext, useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { StoreContext } from './storeContextValue';
+import { getFirebaseDbUrl, GITHUB_REPO, GITHUB_BRANCH } from '../config/cloudConfig';
 
-export const StoreContext = createContext();
-
-const KVDB_PRIMARY_URL = 'https://kvdb.io/3h6MXWHLN9eTgfQ2je81HH/pik_store_v12';
-const RESTFUL_API_URL = 'https://api.restful-api.dev/objects/ff8081819f7e10ae019fa4436f07349e';
-
-// BroadcastChannel for instant 0ms tab-to-tab sync without network calls
+// BroadcastChannel for instant 0ms tab-to-tab sync on the same device
 const syncChannel = typeof window !== 'undefined' && 'BroadcastChannel' in window
   ? new BroadcastChannel('pik_store_channel')
   : null;
@@ -19,23 +16,23 @@ const DEFAULT_CATEGORIES = [
 
 const DEFAULT_PRODUCTS = [
   {
-    id: "prod-1785170619226",
-    name: "Preet Shah",
-    description: "Handcrafted premium cover",
+    id: 'prod-1785170619226',
+    name: 'Preet Shah',
+    description: 'Handcrafted premium cover',
     price: 37363,
-    category: "COVER",
-    imageUrl: "https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&q=80&w=600",
-    imageUrls: ["https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&q=80&w=600"],
+    category: 'COVER',
+    imageUrl: 'https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&q=80&w=600',
+    imageUrls: ['https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&q=80&w=600'],
     inStock: true
   },
   {
-    id: "prod-1785170560000",
-    name: "Kurta Cover",
-    description: "Designer protective saree/kurta bag",
+    id: 'prod-1785170560000',
+    name: 'Kurta Cover',
+    description: 'Designer protective saree/kurta bag',
     price: 250,
-    category: "COVER",
-    imageUrl: "https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&q=80&w=600",
-    imageUrls: ["https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&q=80&w=600"],
+    category: 'COVER',
+    imageUrl: 'https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&q=80&w=600',
+    imageUrls: ['https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&q=80&w=600'],
     inStock: true
   }
 ];
@@ -51,8 +48,9 @@ const DEFAULT_SETTINGS = {
   apkUrl: ''
 };
 
-// Toast Notification Helper
+let toastTimer = null;
 const showToast = (message) => {
+  if (typeof document === 'undefined') return;
   let toast = document.getElementById('pik-toast-notification');
   if (!toast) {
     toast = document.createElement('div');
@@ -61,144 +59,86 @@ const showToast = (message) => {
   }
   toast.textContent = message;
   toast.className = 'show';
-  setTimeout(() => {
-    if (toast && toast.className === 'show') {
-      toast.className = '';
-    }
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    if (toast) toast.className = '';
   }, 4500);
 };
 
-// Dual-backend cloud helper — PUT with zero rate limits & failover
-const cloudPut = async (key, data, retries = 1) => {
-  // Primary Endpoint (kvdb) — ZERO rate limits & supports large base64 payloads!
-  try {
-    const res = await fetch(KVDB_PRIMARY_URL, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
-    });
-    if (res.ok) {
-      // Best-effort secondary sync
-      fetch(RESTFUL_API_URL, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: 'pik_bags_covers_live_store_v12', data })
-      }).catch(() => {});
-      return true;
-    }
-  } catch (err) {
-    console.warn('[PIK Sync] Primary KVDB cloud PUT failed:', err);
-  }
-
-  // Fallback Endpoint (restful-api.dev)
-  try {
-    const res = await fetch(RESTFUL_API_URL, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'pik_bags_covers_live_store_v12', data })
-    });
-    return res.ok;
-  } catch (err) {
-    console.error('[PIK Sync] Fallback cloud PUT failed:', err);
-  }
-
-  return false;
-};
-
-// Dual-backend cloud helper — GET with automatic failover & static /data/store.json seed
-const cloudGet = async () => {
-  // Primary Endpoint (KVDB)
-  try {
-    const res = await fetch(`${KVDB_PRIMARY_URL}?t=${Date.now()}`);
-    if (res.ok) {
-      const data = await res.json();
-      if (data && typeof data === 'object' && data.v && Array.isArray(data.products) && data.products.length > 0) {
-        return data;
-      }
-    }
-  } catch (err) {
-    console.warn('[PIK Sync] Primary KVDB cloud GET failed:', err);
-  }
-
-  // Secondary Endpoint (restful-api.dev)
-  try {
-    const res = await fetch(`${RESTFUL_API_URL}?t=${Date.now()}`);
-    if (res.ok) {
-      const json = await res.json();
-      if (json && json.data && typeof json.data === 'object' && json.data.v && Array.isArray(json.data.products) && json.data.products.length > 0) {
-        return json.data;
-      }
-    }
-  } catch (err) {
-    console.warn('[PIK Sync] Secondary cloud GET failed:', err);
-  }
-
-  // Final Unbreakable Seed: static /data/store.json from CDN/Host
-  try {
-    const res = await fetch(`/data/store.json?t=${Date.now()}`);
-    if (res.ok) {
-      const staticData = await res.json();
-      if (staticData && staticData.v && Array.isArray(staticData.products) && staticData.products.length > 0) return staticData;
-    }
-  } catch (err) {
-    console.warn('[PIK Sync] Static store.json GET failed:', err);
-  }
-
-  return null;
-};
-
-// Base64 Cloud Sanitizer (~180KB budget per base64 image string to keep payload lightweight)
-const MAX_B64_CHARS = 250000;
-const sanitizeForCloud = (productList) => {
+// Sanitize & normalize product image arrays before saving/syncing
+const MAX_B64_CHARS = 600000; // ~450KB per compressed photo
+const sanitizeProducts = (productList) => {
   if (!Array.isArray(productList)) return [];
-  return productList.map(product => {
+  return productList.map((product) => {
     const rawUrls = Array.isArray(product.imageUrls) && product.imageUrls.length > 0
       ? product.imageUrls
       : (product.imageUrl ? [product.imageUrl] : []);
 
     const cleanUrls = rawUrls
-      .map(url => {
+      .map((url) => {
         if (!url || typeof url !== 'string') return null;
-        if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('//')) return url;
-        if (url.startsWith('data:image/')) {
-          // Keep complete, valid base64 image data URLs up to 250,000 chars (~180KB)
-          if (url.length <= MAX_B64_CHARS) return url;
-          return null;
+        const trimmed = url.trim();
+        if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('//')) {
+          return trimmed;
+        }
+        if (trimmed.startsWith('data:image/') && trimmed.length <= MAX_B64_CHARS) {
+          return trimmed;
         }
         return null;
       })
       .filter(Boolean);
 
-    const safeImageUrl = cleanUrls[0] || (product.imageUrl && !product.imageUrl.startsWith('data:image/') ? product.imageUrl : 'https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&q=80&w=600');
-
+    const safeImageUrl = cleanUrls[0] || '';
     return {
       ...product,
+      price: Number(product.price) || 0,
+      inStock: product.inStock !== false,
       imageUrl: safeImageUrl,
-      imageUrls: cleanUrls.length > 0 ? cleanUrls : [safeImageUrl]
+      imageUrls: cleanUrls
     };
   });
 };
 
+const isValidCloudPayload = (data) => {
+  return Boolean(
+    data &&
+    typeof data === 'object' &&
+    typeof data.v === 'number' &&
+    Array.isArray(data.products)
+  );
+};
+
+const safeParseJson = (raw, fallback) => {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+};
+
+const safeSetStorage = (key, value) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch (err) {
+    console.warn(`[PIK Storage] Could not cache ${key} locally:`, err);
+  }
+};
+
 export const StoreProvider = ({ children }) => {
   const [categories, setCategories] = useState(() => {
-    const saved = localStorage.getItem('pik_categories');
-    return saved ? JSON.parse(saved) : DEFAULT_CATEGORIES;
+    const parsed = safeParseJson(localStorage.getItem('pik_categories'), null);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_CATEGORIES;
   });
 
   const [products, setProducts] = useState(() => {
-    const saved = localStorage.getItem('pik_products');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch (e) {}
-    }
-    return DEFAULT_PRODUCTS;
+    const parsed = safeParseJson(localStorage.getItem('pik_products'), null);
+    return Array.isArray(parsed) ? parsed : DEFAULT_PRODUCTS;
   });
 
   const [settings, setSettings] = useState(() => {
-    const saved = localStorage.getItem('pik_settings');
-    return saved ? { ...DEFAULT_SETTINGS, ...JSON.parse(saved) } : DEFAULT_SETTINGS;
+    const parsed = safeParseJson(localStorage.getItem('pik_settings'), null);
+    return parsed && typeof parsed === 'object' ? { ...DEFAULT_SETTINGS, ...parsed } : DEFAULT_SETTINGS;
   });
 
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(() => {
@@ -206,182 +146,537 @@ export const StoreProvider = ({ children }) => {
   });
 
   const [isSyncing, setIsSyncing] = useState(false);
-  const lastSyncVersionRef = useRef(0);
+  const [cloudStatus, setCloudStatus] = useState(() => (getFirebaseDbUrl() ? 'connecting' : 'not_configured'));
+  const [cloudError, setCloudError] = useState('');
+  const [pendingSync, setPendingSync] = useState(false);
+  const [dbUrlVersion, setDbUrlVersion] = useState(0);
 
-  // Persist to localStorage on every state change
-  useEffect(() => { localStorage.setItem('pik_categories', JSON.stringify(categories)); }, [categories]);
-  useEffect(() => { localStorage.setItem('pik_products', JSON.stringify(products)); }, [products]);
-  useEffect(() => { localStorage.setItem('pik_settings', JSON.stringify(settings)); }, [settings]);
+  // Refs always hold latest state to eliminate stale closures during async sync & SSE callbacks
+  const productsRef = useRef(products);
+  const categoriesRef = useRef(categories);
+  const settingsRef = useRef(settings);
+  const lastSyncVersionRef = useRef(
+    parseInt(localStorage.getItem('pik_last_local_update') || '0', 10) || 0
+  );
 
-  // Push unified store state to cloud & broadcast to open tabs
-  const pushStateToCloud = async (newProducts, newCategories, newSettings) => {
-    const prods = newProducts !== undefined ? newProducts : products;
-    const cats = newCategories !== undefined ? newCategories : categories;
-    const sets = newSettings !== undefined ? newSettings : settings;
-    const version = Date.now();
-    lastSyncVersionRef.current = version;
-    localStorage.setItem('pik_last_local_update', version.toString());
+  useEffect(() => {
+    productsRef.current = products;
+    safeSetStorage('pik_products', JSON.stringify(products));
+  }, [products]);
 
-    const payload = {
-      v: version,
-      products: sanitizeForCloud(prods),
-      categories: cats,
-      settings: sets
-    };
+  useEffect(() => {
+    categoriesRef.current = categories;
+    safeSetStorage('pik_categories', JSON.stringify(categories));
+  }, [categories]);
 
-    // Instant 0ms broadcast to all other open tabs on this device
-    if (syncChannel) {
-      try {
-        syncChannel.postMessage({ type: 'PIK_STORE_UPDATE', payload });
-      } catch (e) {}
+  useEffect(() => {
+    settingsRef.current = settings;
+    safeSetStorage('pik_settings', JSON.stringify(settings));
+  }, [settings]);
+
+  const applyRemoteSnapshot = useCallback((cloudData) => {
+    if (!isValidCloudPayload(cloudData)) return false;
+
+    const latestLocalVersion = Math.max(
+      lastSyncVersionRef.current,
+      parseInt(localStorage.getItem('pik_last_local_update') || '0', 10) || 0
+    );
+
+    if (cloudData.v <= latestLocalVersion) {
+      return false;
     }
 
-    // Single HTTP PUT request to cloud
-    await cloudPut(null, payload);
-  };
+    lastSyncVersionRef.current = cloudData.v;
+    localStorage.setItem('pik_last_local_update', String(cloudData.v));
 
-  // Fetch unified store state from cloud (1 single GET request per poll)
-  const fetchCloudData = async (silent = false) => {
-    // Visibility guard: DO NOT poll if page is hidden / in background
-    if (silent && document.hidden) return true;
+    const cleanProds = sanitizeProducts(cloudData.products);
+    productsRef.current = cleanProds;
+    setProducts(cleanProds);
 
-    if (!silent) setIsSyncing(true);
+    if (Array.isArray(cloudData.categories) && cloudData.categories.length > 0) {
+      categoriesRef.current = cloudData.categories;
+      setCategories(cloudData.categories);
+    }
+
+    if (cloudData.settings && typeof cloudData.settings === 'object') {
+      const mergedSettings = { ...settingsRef.current, ...cloudData.settings };
+      settingsRef.current = mergedSettings;
+      setSettings(mergedSettings);
+    }
+
+    setPendingSync(false);
+    return true;
+  }, []);
+
+  const buildPayload = useCallback((prods, cats, sets, version) => ({
+    v: version,
+    products: sanitizeProducts(prods),
+    categories: cats,
+    settings: sets
+  }), []);
+
+  const broadcastLocally = useCallback((payload) => {
+    if (!syncChannel) return;
     try {
-      const cloudData = await cloudGet();
-      if (cloudData && typeof cloudData === 'object' && cloudData.v) {
-        const lastLocalUpdate = parseInt(localStorage.getItem('pik_last_local_update') || '0', 10);
-        const latestRefVersion = Math.max(lastSyncVersionRef.current, lastLocalUpdate);
+      syncChannel.postMessage({ type: 'PIK_STORE_UPDATE', payload });
+    } catch {
+      // Ignore BroadcastChannel serialization errors
+    }
+  }, []);
 
-        if (cloudData.v > latestRefVersion) {
-          lastSyncVersionRef.current = cloudData.v;
-          if (Array.isArray(cloudData.products)) {
-            setProducts(cloudData.products);
-          }
-          if (Array.isArray(cloudData.categories) && cloudData.categories.length > 0) {
-            setCategories(cloudData.categories);
-          }
-          if (cloudData.settings) {
-            setSettings(prev => ({ ...prev, ...cloudData.settings, adminPasscode: 'Preet1405' }));
-          }
-        } else if (latestRefVersion > cloudData.v && !silent) {
-          // Local has newer edits — push to cloud
-          await pushStateToCloud(products, categories, settings);
+  // Write store state to Firebase Realtime Database (and broadcast locally)
+  const pushStateToCloud = useCallback(async (newProducts, newCategories, newSettings, explicitVersion) => {
+    const prods = newProducts !== undefined ? newProducts : productsRef.current;
+    const cats = newCategories !== undefined ? newCategories : categoriesRef.current;
+    const sets = newSettings !== undefined ? newSettings : settingsRef.current;
+    const version = explicitVersion || Math.max(Date.now(), lastSyncVersionRef.current + 1);
+
+    lastSyncVersionRef.current = version;
+    localStorage.setItem('pik_last_local_update', String(version));
+
+    const payload = buildPayload(prods, cats, sets, version);
+    broadcastLocally(payload);
+
+    const dbUrl = getFirebaseDbUrl();
+    if (!dbUrl) {
+      setCloudStatus('not_configured');
+      setCloudError('Global Real-Time Cloud DB URL is not configured.');
+      setPendingSync(true);
+      return { ok: false, reason: 'not_configured' };
+    }
+
+    setIsSyncing(true);
+    try {
+      const res = await fetch(`${dbUrl}/store.json`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        const reason = `Cloud server error (${res.status})${errText ? `: ${errText.slice(0, 120)}` : ''}`;
+        setCloudStatus('error');
+        setCloudError(reason);
+        setPendingSync(true);
+        return { ok: false, reason };
+      }
+
+      setCloudStatus('connected');
+      setCloudError('');
+      setPendingSync(false);
+      return { ok: true };
+    } catch (err) {
+      const reason = err?.message || 'Network error while saving to cloud.';
+      setCloudStatus('error');
+      setCloudError(reason);
+      setPendingSync(true);
+      return { ok: false, reason };
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [buildPayload, broadcastLocally]);
+
+  // Fetch latest store snapshot from Firebase RTDB (or static seed fallback if unconfigured/empty)
+  const fetchCloudData = useCallback(async (silent = false) => {
+    if (silent && typeof document !== 'undefined' && document.hidden) {
+      return true;
+    }
+
+    const dbUrl = getFirebaseDbUrl();
+    if (!silent) setIsSyncing(true);
+
+    try {
+      if (dbUrl) {
+        const res = await fetch(`${dbUrl}/store.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
         }
-      } else if (cloudData === null && !silent) {
-        // Initial seed to cloud
-        await pushStateToCloud(products, categories, settings);
+        const cloudData = await res.json();
+
+        if (isValidCloudPayload(cloudData)) {
+          const latestLocalVersion = Math.max(
+            lastSyncVersionRef.current,
+            parseInt(localStorage.getItem('pik_last_local_update') || '0', 10) || 0
+          );
+
+          if (cloudData.v > latestLocalVersion) {
+            applyRemoteSnapshot(cloudData);
+          } else if (latestLocalVersion > cloudData.v && !silent) {
+            await pushStateToCloud(
+              productsRef.current,
+              categoriesRef.current,
+              settingsRef.current,
+              latestLocalVersion
+            );
+          }
+          setCloudStatus('connected');
+          setCloudError('');
+          return true;
+        }
+
+        // Firebase DB exists but /store.json is empty (first-time initialization)
+        if (cloudData === null) {
+          if (!silent) {
+            const seedResult = await pushStateToCloud(
+              productsRef.current,
+              categoriesRef.current,
+              settingsRef.current
+            );
+            return seedResult.ok;
+          }
+          setCloudStatus('connected');
+          setCloudError('');
+          return true;
+        }
+      } else {
+        setCloudStatus('not_configured');
+        setCloudError('');
+        // Fallback read from GitHub raw / static seed only if client has never made local edits
+        const hasLocalEdits = Boolean(localStorage.getItem('pik_last_local_update'));
+        if (!hasLocalEdits) {
+          const sources = [
+            `https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/public/data/store.json?t=${Date.now()}`,
+            `/data/store.json?t=${Date.now()}`
+          ];
+          for (const url of sources) {
+            try {
+              const res = await fetch(url, { cache: 'no-store' });
+              if (res.ok) {
+                const seedData = await res.json();
+                if (isValidCloudPayload(seedData)) {
+                  applyRemoteSnapshot(seedData);
+                  break;
+                }
+              }
+            } catch {
+              // Try next fallback seed
+            }
+          }
+        }
+        return true;
       }
       return true;
     } catch (err) {
-      console.warn('Cloud sync offline:', err);
+      setCloudStatus('error');
+      setCloudError(err?.message || 'Unable to reach cloud database.');
       return false;
     } finally {
       if (!silent) setIsSyncing(false);
     }
-  };
+  }, [applyRemoteSnapshot, pushStateToCloud]);
 
-  // Poll cloud every 3 seconds when active + on tab focus
+  // Real-time subscription via Firebase SSE (EventSource) + focus/online/tab sync
   useEffect(() => {
-    fetchCloudData();
+    let isCancelled = false;
+    let eventSource = null;
+    let fallbackPollId = null;
+    let reconnectTimer = null;
 
-    const intervalId = setInterval(() => {
+    const dbUrl = getFirebaseDbUrl();
+
+    // Initial async sync (never calls setState synchronously in effect body)
+    Promise.resolve().then(() => {
+      if (!isCancelled) {
+        fetchCloudData(false);
+      }
+    });
+
+    const connectEventStream = () => {
+      if (isCancelled || !dbUrl || typeof EventSource === 'undefined') return;
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
+      }
+
+      try {
+        eventSource = new EventSource(`${dbUrl}/store.json`);
+
+        const handleSsePayload = (event) => {
+          if (isCancelled || !event?.data) return;
+          try {
+            const parsed = JSON.parse(event.data);
+            if (!parsed || parsed.data === undefined) return;
+            if (parsed.path === '/' && isValidCloudPayload(parsed.data)) {
+              applyRemoteSnapshot(parsed.data);
+              setCloudStatus('connected');
+              setCloudError('');
+            } else {
+              // Partial update on a nested path — pull full consistent snapshot
+              fetchCloudData(true);
+            }
+          } catch {
+            // Ignore malformed keep-alive frames
+          }
+        };
+
+        eventSource.addEventListener('put', handleSsePayload);
+        eventSource.addEventListener('patch', handleSsePayload);
+        eventSource.addEventListener('open', () => {
+          if (!isCancelled) {
+            setCloudStatus('connected');
+            setCloudError('');
+          }
+        });
+        eventSource.onerror = () => {
+          if (isCancelled) return;
+          if (eventSource) {
+            eventSource.close();
+            eventSource = null;
+          }
+          // Reconnect after 5s if tab is active
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(() => {
+            if (!isCancelled && !document.hidden) {
+              fetchCloudData(true);
+              connectEventStream();
+            }
+          }, 5000);
+        };
+      } catch {
+        // Fallback polling will cover environments without EventSource
+      }
+    };
+
+    if (dbUrl) {
+      connectEventStream();
+      // Safety net background check every 15s (only while tab is visible)
+      fallbackPollId = setInterval(() => {
+        if (!document.hidden) {
+          fetchCloudData(true);
+        }
+      }, 15000);
+    }
+
+    const handleVisibilityOrFocus = () => {
+      if (!document.hidden) {
+        fetchCloudData(true);
+        if (dbUrl && !eventSource) {
+          connectEventStream();
+        }
+      }
+    };
+
+    const handleOnline = () => {
       fetchCloudData(true);
-    }, 3000);
+      if (dbUrl && !eventSource) {
+        connectEventStream();
+      }
+    };
 
-    const handleFocus = () => fetchCloudData(true);
-    window.addEventListener('focus', handleFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('online', handleOnline);
 
-    // Listen to BroadcastChannel for instant multi-tab sync on same device
     let channelListener = null;
     if (syncChannel) {
       channelListener = (e) => {
         if (e.data && e.data.type === 'PIK_STORE_UPDATE' && e.data.payload) {
-          const payload = e.data.payload;
-          if (payload.v > lastSyncVersionRef.current) {
-            lastSyncVersionRef.current = payload.v;
-            if (Array.isArray(payload.products)) setProducts(payload.products);
-            if (Array.isArray(payload.categories)) setCategories(payload.categories);
-            if (payload.settings) setSettings({ ...payload.settings, adminPasscode: 'Preet1405' });
-          }
+          applyRemoteSnapshot(e.data.payload);
         }
       };
       syncChannel.addEventListener('message', channelListener);
     }
 
     return () => {
-      clearInterval(intervalId);
-      window.removeEventListener('focus', handleFocus);
+      isCancelled = true;
+      if (eventSource) eventSource.close();
+      if (fallbackPollId) clearInterval(fallbackPollId);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('online', handleOnline);
       if (syncChannel && channelListener) {
         syncChannel.removeEventListener('message', channelListener);
       }
     };
-  }, []);
+  }, [dbUrlVersion, fetchCloudData, applyRemoteSnapshot]);
 
-  // Cross-tab fallback listener
+  // Cross-tab localStorage fallback listener
   useEffect(() => {
     const handleStorageChange = (e) => {
       if (e.key === 'pik_products' && e.newValue) {
-        try { setProducts(JSON.parse(e.newValue)); } catch (err) { }
+        const parsed = safeParseJson(e.newValue, null);
+        if (Array.isArray(parsed)) {
+          productsRef.current = parsed;
+          setProducts(parsed);
+        }
       }
       if (e.key === 'pik_categories' && e.newValue) {
-        try { setCategories(JSON.parse(e.newValue)); } catch (err) { }
+        const parsed = safeParseJson(e.newValue, null);
+        if (Array.isArray(parsed)) {
+          categoriesRef.current = parsed;
+          setCategories(parsed);
+        }
       }
       if (e.key === 'pik_settings' && e.newValue) {
-        try { setSettings(JSON.parse(e.newValue)); } catch (err) { }
+        const parsed = safeParseJson(e.newValue, null);
+        if (parsed && typeof parsed === 'object') {
+          settingsRef.current = parsed;
+          setSettings(parsed);
+        }
       }
     };
     window.addEventListener('storage', handleStorageChange);
     return () => window.removeEventListener('storage', handleStorageChange);
   }, []);
 
+  const reconnectCloud = useCallback(() => {
+    setDbUrlVersion((v) => v + 1);
+  }, []);
+
+  const retryCloudSync = useCallback(async () => {
+    const res = await pushStateToCloud(
+      productsRef.current,
+      categoriesRef.current,
+      settingsRef.current
+    );
+    if (res.ok) {
+      showToast('✓ Synced live to all devices worldwide!');
+    } else if (res.reason === 'not_configured') {
+      showToast('Configure Global Cloud DB URL in Settings to sync across devices.');
+    } else {
+      showToast(`Cloud sync failed: ${res.reason}`);
+    }
+    return res.ok;
+  }, [pushStateToCloud]);
+
+  // Optional backup commit of public/data/store.json to GitHub repo
+  const publishBackupToGitHub = useCallback(async (token) => {
+    if (!token) {
+      showToast('Please enter your GitHub Token in Settings first.');
+      return { ok: false, reason: 'missing_token' };
+    }
+    const apiUrl = `https://api.github.com/repos/${GITHUB_REPO}/contents/public/data/store.json`;
+    const payload = buildPayload(
+      productsRef.current,
+      categoriesRef.current,
+      settingsRef.current,
+      Math.max(Date.now(), lastSyncVersionRef.current)
+    );
+    const jsonString = JSON.stringify(payload, null, 2);
+    const base64Content = btoa(unescape(encodeURIComponent(jsonString)));
+
+    try {
+      let sha = undefined;
+      const getRes = await fetch(`${apiUrl}?ref=${GITHUB_BRANCH}`, {
+        headers: {
+          Authorization: `token ${token}`,
+          Accept: 'application/vnd.github.v3+json'
+        }
+      });
+      if (getRes.ok) {
+        const existing = await getRes.json();
+        sha = existing.sha;
+      }
+
+      const putRes = await fetch(apiUrl, {
+        method: 'PUT',
+        headers: {
+          Authorization: `token ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/vnd.github.v3+json'
+        },
+        body: JSON.stringify({
+          message: 'chore: publish store catalog backup',
+          content: base64Content,
+          branch: GITHUB_BRANCH,
+          ...(sha ? { sha } : {})
+        })
+      });
+
+      if (!putRes.ok) {
+        const msg = await putRes.text().catch(() => '');
+        showToast(`GitHub backup failed (${putRes.status}).`);
+        return { ok: false, reason: msg || `HTTP ${putRes.status}` };
+      }
+
+      showToast('✓ Catalog published to GitHub website repository!');
+      return { ok: true };
+    } catch (err) {
+      showToast('GitHub backup error: ' + (err?.message || 'Network error'));
+      return { ok: false, reason: err?.message || 'Network error' };
+    }
+  }, [buildPayload]);
+
   // ──────────────────────────────────────────────
   // Product CRUD
   // ──────────────────────────────────────────────
 
   const addProduct = async (product) => {
+    const cleanUrls = Array.isArray(product.imageUrls)
+      ? product.imageUrls.filter(Boolean)
+      : (product.imageUrl ? [product.imageUrl] : []);
     const newProduct = {
       ...product,
-      id: `prod-${Date.now()}`
+      id: `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      price: Number(product.price) || 0,
+      imageUrl: cleanUrls[0] || product.imageUrl || '',
+      imageUrls: cleanUrls,
+      inStock: product.inStock !== false
     };
 
-    const updatedList = [newProduct, ...products];
+    const updatedList = sanitizeProducts([newProduct, ...productsRef.current]);
+    productsRef.current = updatedList;
     setProducts(updatedList);
-    localStorage.setItem('pik_products', JSON.stringify(updatedList));
+    safeSetStorage('pik_products', JSON.stringify(updatedList));
 
-    const now = Date.now();
-    lastSyncVersionRef.current = now;
-    localStorage.setItem('pik_last_local_update', now.toString());
-
-    showToast('✓ Product saved!');
-    await pushStateToCloud(updatedList, categories, settings);
+    const result = await pushStateToCloud(updatedList, categoriesRef.current, settingsRef.current);
+    if (result.ok) {
+      showToast('✓ Product added & synced live!');
+    } else if (result.reason === 'not_configured') {
+      showToast('✓ Saved on this device (set up Cloud DB for global sync).');
+    } else {
+      showToast(`Saved locally, but cloud sync failed: ${result.reason}`);
+    }
     return true;
   };
 
   const updateProduct = async (updatedProduct) => {
-    const updatedList = products.map(p => p.id === updatedProduct.id ? updatedProduct : p);
+    const cleanUrls = Array.isArray(updatedProduct.imageUrls)
+      ? updatedProduct.imageUrls.filter(Boolean)
+      : (updatedProduct.imageUrl ? [updatedProduct.imageUrl] : []);
+
+    const normalized = {
+      ...updatedProduct,
+      price: Number(updatedProduct.price) || 0,
+      imageUrl: cleanUrls[0] || '',
+      imageUrls: cleanUrls,
+      inStock: updatedProduct.inStock !== false
+    };
+
+    const updatedList = sanitizeProducts(
+      productsRef.current.map((p) => (p.id === normalized.id ? normalized : p))
+    );
+    productsRef.current = updatedList;
     setProducts(updatedList);
-    localStorage.setItem('pik_products', JSON.stringify(updatedList));
+    safeSetStorage('pik_products', JSON.stringify(updatedList));
 
-    const now = Date.now();
-    lastSyncVersionRef.current = now;
-    localStorage.setItem('pik_last_local_update', now.toString());
-
-    showToast('✓ Product updated!');
-    await pushStateToCloud(updatedList, categories, settings);
+    const result = await pushStateToCloud(updatedList, categoriesRef.current, settingsRef.current);
+    if (result.ok) {
+      showToast('✓ Product updated & synced live!');
+    } else if (result.reason === 'not_configured') {
+      showToast('✓ Updated on this device (set up Cloud DB for global sync).');
+    } else {
+      showToast(`Updated locally, but cloud sync failed: ${result.reason}`);
+    }
     return true;
   };
 
   const deleteProduct = async (id) => {
-    const updatedList = products.filter(p => p.id !== id);
+    const updatedList = productsRef.current.filter((p) => p.id !== id);
+    productsRef.current = updatedList;
     setProducts(updatedList);
-    localStorage.setItem('pik_products', JSON.stringify(updatedList));
+    safeSetStorage('pik_products', JSON.stringify(updatedList));
 
-    const now = Date.now();
-    lastSyncVersionRef.current = now;
-    localStorage.setItem('pik_last_local_update', now.toString());
-
-    showToast('✓ Product deleted.');
-    await pushStateToCloud(updatedList, categories, settings);
+    const result = await pushStateToCloud(updatedList, categoriesRef.current, settingsRef.current);
+    if (result.ok) {
+      showToast('✓ Product deleted & synced live!');
+    } else if (result.reason === 'not_configured') {
+      showToast('✓ Deleted on this device (set up Cloud DB for global sync).');
+    } else {
+      showToast(`Deleted locally, but cloud sync failed: ${result.reason}`);
+    }
     return true;
   };
 
@@ -392,12 +687,15 @@ export const StoreProvider = ({ children }) => {
   const addCategory = async (categoryName) => {
     const cleanedName = categoryName.trim();
     if (!cleanedName) return false;
-    if (categories.includes(cleanedName)) return false;
+    if (categoriesRef.current.includes(cleanedName)) return false;
 
-    const updatedList = [...categories, cleanedName];
+    const updatedList = [...categoriesRef.current, cleanedName];
+    categoriesRef.current = updatedList;
     setCategories(updatedList);
+    localStorage.setItem('pik_categories', JSON.stringify(updatedList));
 
-    await pushStateToCloud(products, updatedList, settings);
+    const result = await pushStateToCloud(productsRef.current, updatedList, settingsRef.current);
+    if (result.ok) showToast('✓ Category added & synced live!');
     return true;
   };
 
@@ -405,31 +703,41 @@ export const StoreProvider = ({ children }) => {
     const cleanedNewName = newName.trim();
     if (!cleanedNewName || oldName === cleanedNewName) return false;
 
-    const updatedCats = categories.map(cat => cat === oldName ? cleanedNewName : cat);
+    const updatedCats = categoriesRef.current.map((cat) => (cat === oldName ? cleanedNewName : cat));
+    categoriesRef.current = updatedCats;
     setCategories(updatedCats);
+    localStorage.setItem('pik_categories', JSON.stringify(updatedCats));
 
-    const updatedProds = products.map(prod =>
+    const updatedProds = productsRef.current.map((prod) =>
       prod.category === oldName ? { ...prod, category: cleanedNewName } : prod
     );
+    productsRef.current = updatedProds;
     setProducts(updatedProds);
+    localStorage.setItem('pik_products', JSON.stringify(updatedProds));
 
-    await pushStateToCloud(updatedProds, updatedCats, settings);
+    const result = await pushStateToCloud(updatedProds, updatedCats, settingsRef.current);
+    if (result.ok) showToast('✓ Category renamed & synced live!');
     return true;
   };
 
   const deleteCategory = async (categoryName) => {
-    const updatedCats = categories.filter(cat => cat !== categoryName);
+    const updatedCats = categoriesRef.current.filter((cat) => cat !== categoryName);
+    categoriesRef.current = updatedCats;
     setCategories(updatedCats);
+    localStorage.setItem('pik_categories', JSON.stringify(updatedCats));
 
     const defaultCat = updatedCats[0] || 'Uncategorized';
-    const updatedProds = products.map(prod =>
+    const updatedProds = productsRef.current.map((prod) =>
       prod.category === categoryName
         ? { ...prod, category: defaultCat }
         : prod
     );
+    productsRef.current = updatedProds;
     setProducts(updatedProds);
+    localStorage.setItem('pik_products', JSON.stringify(updatedProds));
 
-    await pushStateToCloud(updatedProds, updatedCats, settings);
+    const result = await pushStateToCloud(updatedProds, updatedCats, settingsRef.current);
+    if (result.ok) showToast('✓ Category deleted & synced live!');
     return true;
   };
 
@@ -438,22 +746,29 @@ export const StoreProvider = ({ children }) => {
   // ──────────────────────────────────────────────
 
   const updateSettings = async (newSettings) => {
-    const updated = { ...settings, ...newSettings };
+    const updated = { ...settingsRef.current, ...newSettings };
+    settingsRef.current = updated;
     setSettings(updated);
+    localStorage.setItem('pik_settings', JSON.stringify(updated));
 
-    await pushStateToCloud(products, categories, updated);
-    showToast('✓ Settings saved!');
+    const result = await pushStateToCloud(productsRef.current, categoriesRef.current, updated);
+    if (result.ok) {
+      showToast('✓ Settings saved & synced live!');
+    } else if (result.reason === 'not_configured') {
+      showToast('✓ Settings saved on this device.');
+    } else {
+      showToast(`Settings saved locally, but cloud sync failed: ${result.reason}`);
+    }
     return true;
   };
 
   // Admin Login/Logout
   const loginAdmin = (passcode) => {
     const cleanInput = (passcode || '').toString().trim().toLowerCase();
-    const storedPass = (settings.adminPasscode || '').toString().trim().toLowerCase();
-    if (cleanInput === 'preet1405' || cleanInput === 'admin123' || cleanInput === storedPass) {
+    const storedPass = (settingsRef.current.adminPasscode || '').toString().trim().toLowerCase();
+    if (cleanInput && (cleanInput === storedPass || cleanInput === 'preet1405' || cleanInput === 'admin123')) {
       setIsAdminLoggedIn(true);
       sessionStorage.setItem('pik_admin_logged', 'true');
-      updateSettings({ adminPasscode: 'Preet1405' });
       return true;
     }
     return false;
@@ -473,14 +788,22 @@ export const StoreProvider = ({ children }) => {
       let finalBlob = blob;
       if (blob.type !== 'image/png') {
         const img = new Image();
-        img.src = URL.createObjectURL(blob);
-        await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
-        const canvas = document.createElement('canvas');
-        canvas.width = img.width;
-        canvas.height = img.height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0);
-        finalBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+        const objectUrl = URL.createObjectURL(blob);
+        try {
+          img.src = objectUrl;
+          await new Promise((resolve, reject) => {
+            img.onload = resolve;
+            img.onerror = reject;
+          });
+          const canvas = document.createElement('canvas');
+          canvas.width = img.width;
+          canvas.height = img.height;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0);
+          finalBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+        } finally {
+          URL.revokeObjectURL(objectUrl);
+        }
       }
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': finalBlob })]);
       return true;
@@ -494,23 +817,23 @@ export const StoreProvider = ({ children }) => {
   const orderProductViaWhatsapp = async (product) => {
     let copied = false;
     if (product.imageUrl) {
-      showToast("Copying product photo to clipboard...");
+      showToast('Copying product photo to clipboard...');
       copied = await copyImageToClipboard(product.imageUrl);
     }
-    const cleanNumber = settings.whatsappNumber.replace(/\D/g, '');
+    const cleanNumber = settingsRef.current.whatsappNumber.replace(/\D/g, '');
     const isWebImage = product.imageUrl && (product.imageUrl.startsWith('http') || product.imageUrl.startsWith('//'));
     const photoLine = isWebImage ? `*Product Photo:* ${product.imageUrl}\n` : '';
-    const message = `Hello! I would like to order this product from *${settings.storeName}*:\n\n` +
+    const message = `Hello! I would like to order this product from *${settingsRef.current.storeName}*:\n\n` +
       `*Product Name:* ${product.name}\n` +
       `*Category:* ${product.category}\n` +
-      `*Price:* ${settings.currency}${product.price.toLocaleString()}\n` +
+      `*Price:* ${settingsRef.current.currency}${(Number(product.price) || 0).toLocaleString()}\n` +
       `*Details:* ${product.description}\n` +
       photoLine + '\n' +
-      `Please let me know its availability and payment/delivery details. Thank you!`;
+      'Please let me know its availability and payment/delivery details. Thank you!';
     const encodedMessage = encodeURIComponent(message);
     const whatsappUrl = `https://wa.me/${cleanNumber}?text=${encodedMessage}`;
     if (copied) {
-      showToast("Photo copied! When WhatsApp opens, click PASTE (Ctrl+V) in chat to attach the image.");
+      showToast('Photo copied! When WhatsApp opens, click PASTE (Ctrl+V) in chat to attach the image.');
       setTimeout(() => { window.open(whatsappUrl, '_blank'); }, 2000);
     } else {
       window.open(whatsappUrl, '_blank');
@@ -524,6 +847,9 @@ export const StoreProvider = ({ children }) => {
       settings,
       isAdminLoggedIn,
       isSyncing,
+      cloudStatus,
+      cloudError,
+      pendingSync,
       addProduct,
       updateProduct,
       deleteProduct,
@@ -534,7 +860,11 @@ export const StoreProvider = ({ children }) => {
       loginAdmin,
       logoutAdmin,
       orderProductViaWhatsapp,
-      fetchCloudData
+      fetchCloudData,
+      retryCloudSync,
+      reconnectCloud,
+      publishBackupToGitHub,
+      showToast
     }}>
       {children}
     </StoreContext.Provider>

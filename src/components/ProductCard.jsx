@@ -1,20 +1,32 @@
-import React, { useContext } from 'react';
-import { StoreContext } from '../context/StoreContext';
-import { MessageSquare, ArrowUpRight } from 'lucide-react';
+import { useContext, useState } from 'react';
+import { StoreContext } from '../context/storeContextValue';
+import { MessageSquare, Images } from 'lucide-react';
 
 export default function ProductCard({ product, onViewDetails }) {
   const { settings, orderProductViaWhatsapp } = useContext(StoreContext);
+  const [isHovered, setIsHovered] = useState(false);
 
   const handleOrder = (e) => {
-    e.stopPropagation(); // Avoid triggering open detail modal
+    e.stopPropagation();
     orderProductViaWhatsapp(product);
   };
 
-  const displayImage = product.imageUrl || (product.imageUrls && product.imageUrls[0]) || '';
+  const allImages = Array.isArray(product.imageUrls) && product.imageUrls.length > 0
+    ? product.imageUrls.filter(Boolean)
+    : (product.imageUrl ? [product.imageUrl] : []);
+
+  const primaryImage = allImages[0] || '';
+  const secondaryImage = allImages.length > 1 ? allImages[1] : '';
+  const displayImage = isHovered && secondaryImage ? secondaryImage : primaryImage;
 
   return (
-    <div className="product-card animate-fade" onClick={() => onViewDetails(product)}>
-      <div className="product-card-image-wrap">
+    <div
+      className="product-card animate-fade"
+      onClick={() => onViewDetails(product)}
+      onMouseEnter={() => setIsHovered(true)}
+      onMouseLeave={() => setIsHovered(false)}
+    >
+      <div className="product-card-image-wrap amazon-card-stage">
         {displayImage ? (
           <img
             src={displayImage}
@@ -27,9 +39,17 @@ export default function ProductCard({ product, onViewDetails }) {
             No image attached
           </div>
         )}
+
         <span className={`product-card-badge ${!product.inStock ? 'out-of-stock' : ''}`}>
           {product.inStock ? product.category : 'Out of Stock'}
         </span>
+
+        {allImages.length > 1 && (
+          <span className="product-card-photo-count" title={`${allImages.length} photos`}>
+            <Images size={12} />
+            <span>{allImages.length}</span>
+          </span>
+        )}
       </div>
 
       <div className="product-card-info">
@@ -39,7 +59,7 @@ export default function ProductCard({ product, onViewDetails }) {
 
         <div className="product-card-footer">
           <span className="product-card-price">
-            {settings.currency}{product.price.toLocaleString()}
+            {settings.currency}{(Number(product.price) || 0).toLocaleString()}
           </span>
           <button
             onClick={handleOrder}
