@@ -104,7 +104,7 @@ const isValidCloudPayload = (data) => {
     data &&
     typeof data === 'object' &&
     typeof data.v === 'number' &&
-    Array.isArray(data.products)
+    (data.products === undefined || Array.isArray(data.products))
   );
 };
 
@@ -156,7 +156,10 @@ export const StoreProvider = ({ children }) => {
   const categoriesRef = useRef(categories);
   const settingsRef = useRef(settings);
   const lastSyncVersionRef = useRef(
-    parseInt(localStorage.getItem('pik_last_local_update') || '0', 10) || 0
+    parseInt(localStorage.getItem('pik_synced_cloud_v') || localStorage.getItem('pik_last_local_update') || '0', 10) || 0
+  );
+  const hasPendingLocalWriteRef = useRef(
+    localStorage.getItem('pik_pending_sync') === 'true'
   );
 
   useEffect(() => {
@@ -174,22 +177,28 @@ export const StoreProvider = ({ children }) => {
     safeSetStorage('pik_settings', JSON.stringify(settings));
   }, [settings]);
 
-  const applyRemoteSnapshot = useCallback((cloudData) => {
+  const applyRemoteSnapshot = useCallback((cloudData, forceApply = false) => {
     if (!isValidCloudPayload(cloudData)) return false;
 
-    const latestLocalVersion = Math.max(
-      lastSyncVersionRef.current,
-      parseInt(localStorage.getItem('pik_last_local_update') || '0', 10) || 0
-    );
+    // If this device has unpushed local admin edits, only overwrite if remote is strictly newer
+    if (!forceApply && hasPendingLocalWriteRef.current && cloudData.v <= lastSyncVersionRef.current) {
+      return false;
+    }
 
-    if (cloudData.v <= latestLocalVersion) {
+    // If already applied this exact cloud version, skip redundant state updates
+    if (!forceApply && cloudData.v === lastSyncVersionRef.current) {
       return false;
     }
 
     lastSyncVersionRef.current = cloudData.v;
-    localStorage.setItem('pik_last_local_update', String(cloudData.v));
+    safeSetStorage('pik_synced_cloud_v', String(cloudData.v));
+    safeSetStorage('pik_last_local_update', String(cloudData.v));
+    hasPendingLocalWriteRef.current = false;
+    localStorage.removeItem('pik_pending_sync');
 
-    const cleanProds = sanitizeProducts(cloudData.products);
+    // Note: Firebase RTDB omits empty arrays ([]), so undefined products means an empty catalog []
+    const incomingProducts = Array.isArray(cloudData.products) ? cloudData.products : [];
+    const cleanProds = sanitizeProducts(incomingProducts);
     productsRef.current = cleanProds;
     setProducts(cleanProds);
 
@@ -232,7 +241,9 @@ export const StoreProvider = ({ children }) => {
     const version = explicitVersion || Math.max(Date.now(), lastSyncVersionRef.current + 1);
 
     lastSyncVersionRef.current = version;
-    localStorage.setItem('pik_last_local_update', String(version));
+    safeSetStorage('pik_last_local_update', String(version));
+    hasPendingLocalWriteRef.current = true;
+    safeSetStorage('pik_pending_sync', 'true');
 
     const payload = buildPayload(prods, cats, sets, version);
     broadcastLocally(payload);
@@ -262,6 +273,9 @@ export const StoreProvider = ({ children }) => {
         return { ok: false, reason };
       }
 
+      hasPendingLocalWriteRef.current = false;
+      localStorage.removeItem('pik_pending_sync');
+      safeSetStorage('pik_synced_cloud_v', String(version));
       setCloudStatus('connected');
       setCloudError('');
       setPendingSync(false);
@@ -295,20 +309,15 @@ export const StoreProvider = ({ children }) => {
         const cloudData = await res.json();
 
         if (isValidCloudPayload(cloudData)) {
-          const latestLocalVersion = Math.max(
-            lastSyncVersionRef.current,
-            parseInt(localStorage.getItem('pik_last_local_update') || '0', 10) || 0
-          );
-
-          if (cloudData.v > latestLocalVersion) {
-            applyRemoteSnapshot(cloudData);
-          } else if (latestLocalVersion > cloudData.v && !silent) {
+          if (hasPendingLocalWriteRef.current && lastSyncVersionRef.current > cloudData.v && !silent) {
             await pushStateToCloud(
               productsRef.current,
               categoriesRef.current,
               settingsRef.current,
-              latestLocalVersion
+              lastSyncVersionRef.current
             );
+          } else {
+            applyRemoteSnapshot(cloudData, !silent);
           }
           setCloudStatus('connected');
           setCloudError('');
