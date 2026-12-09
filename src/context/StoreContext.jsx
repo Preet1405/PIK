@@ -123,7 +123,9 @@ export const StoreProvider = ({ children }) => {
   });
 
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(() => {
-    return sessionStorage.getItem('pik_admin_logged') === 'true';
+    if (sessionStorage.getItem('pik_admin_logged') !== 'true') return false;
+    if (getFirebaseWebApiKey() && !sessionStorage.getItem('pik_fb_id_token')) return false;
+    return true;
   });
   const [adminEmail, setAdminEmail] = useState(() => sessionStorage.getItem('pik_fb_email') || '');
   const loginFailuresRef = useRef({ count: 0, lockedUntil: 0 });
@@ -285,7 +287,17 @@ export const StoreProvider = ({ children }) => {
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
-        const reason = `Cloud server error (${res.status})${errText ? `: ${errText.slice(0, 120)}` : ''}`;
+        let reason = `Cloud server error (${res.status})${errText ? `: ${errText.slice(0, 120)}` : ''}`;
+        if (res.status === 401) {
+          if (!idToken && getFirebaseWebApiKey()) {
+            setIsAdminLoggedIn(false);
+            sessionStorage.removeItem('pik_admin_logged');
+            reason = 'Session expired — please sign in with your Firebase Admin Email & Password.';
+          } else {
+            const uid = sessionStorage.getItem('pik_fb_uid') || 'YOUR_ADMIN_UID';
+            reason = `Permission denied (401). Check Firebase Rules: ".write": "auth != null && auth.uid == '${uid}'"`;
+          }
+        }
         setCloudStatus('error');
         setCloudError(reason);
         setPendingSync(true);
@@ -328,7 +340,8 @@ export const StoreProvider = ({ children }) => {
         const cloudData = await res.json();
 
         if (isValidCloudPayload(cloudData)) {
-          if (hasPendingLocalWriteRef.current && lastSyncVersionRef.current > cloudData.v && !silent) {
+          const canWrite = !getFirebaseWebApiKey() || Boolean(sessionStorage.getItem('pik_fb_id_token'));
+          if (hasPendingLocalWriteRef.current && lastSyncVersionRef.current > cloudData.v && !silent && canWrite) {
             await pushStateToCloud(
               productsRef.current,
               categoriesRef.current,
@@ -831,6 +844,7 @@ export const StoreProvider = ({ children }) => {
         sessionStorage.setItem('pik_fb_refresh_token', data.refreshToken || '');
         sessionStorage.setItem('pik_fb_expires_at', String(Date.now() + (Number(data.expiresIn) || 3600) * 1000));
         sessionStorage.setItem('pik_fb_email', data.email || email);
+        sessionStorage.setItem('pik_fb_uid', data.localId || '');
         sessionStorage.setItem('pik_admin_logged', 'true');
         setAdminEmail(data.email || email);
         setIsAdminLoggedIn(true);
@@ -875,6 +889,7 @@ export const StoreProvider = ({ children }) => {
     sessionStorage.removeItem('pik_fb_refresh_token');
     sessionStorage.removeItem('pik_fb_expires_at');
     sessionStorage.removeItem('pik_fb_email');
+    sessionStorage.removeItem('pik_fb_uid');
   };
 
   // Clipboard Helper to copy product images
