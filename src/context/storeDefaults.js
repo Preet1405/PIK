@@ -35,7 +35,6 @@ export const DEFAULT_SETTINGS = {
   tagline: '🙏',
   description: '🙏',
   heroImage: '/logo.png',
-  adminPasscode: 'Preet1405',
   apkUrl: '',
   businessAddress: 'Avishkar Towers, Borivali West, Mumbai, Maharashtra 400092, India',
   businessEmail: 'bagscovers1978@gmail.com',

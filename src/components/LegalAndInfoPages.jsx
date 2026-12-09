@@ -23,14 +23,26 @@ export function InquiryForm({ settings, onOpenPage }) {
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [message, setMessage] = useState('');
+  const [honeypot, setHoneypot] = useState('');
+  const [lastSubmitAt, setLastSubmitAt] = useState(0);
   const [consentChecked, setConsentChecked] = useState(false);
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    // Silent bot trap (honeypot)
+    if (honeypot.trim() !== '') {
+      return;
+    }
+    const now = Date.now();
+    if (now - lastSubmitAt < 10000) {
+      showToast('Please wait a few seconds before sending another inquiry.');
+      return;
+    }
     if (!consentChecked) {
       showToast('Please accept the Privacy Policy and Terms & Conditions to submit.');
       return;
     }
+    setLastSubmitAt(now);
 
     const cleanNumber = (settings.whatsappNumber || '9869468143').replace(/\D/g, '');
     const text =
@@ -66,7 +78,21 @@ export function InquiryForm({ settings, onOpenPage }) {
           onChange={(e) => setName(e.target.value)}
           placeholder="Your full name"
           className="form-control"
+          maxLength={100}
           required
+        />
+      </div>
+
+      {/* Hidden honeypot field to block automated form bots without bothering real visitors */}
+      <div style={{ position: 'absolute', left: '-9999px', opacity: 0, pointerEvents: 'none' }} aria-hidden="true">
+        <label htmlFor="inq-website">Leave this blank</label>
+        <input
+          id="inq-website"
+          type="text"
+          tabIndex={-1}
+          autoComplete="off"
+          value={honeypot}
+          onChange={(e) => setHoneypot(e.target.value)}
         />
       </div>
 

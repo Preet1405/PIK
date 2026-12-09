@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { StoreContext } from './storeContextValue';
 import { DEFAULT_CATEGORIES, DEFAULT_PRODUCTS, DEFAULT_SETTINGS } from './storeDefaults';
-import { getFirebaseDbUrl, GITHUB_REPO, GITHUB_BRANCH } from '../config/cloudConfig';
+import { getFirebaseDbUrl, getFirebaseWebApiKey, GITHUB_REPO, GITHUB_BRANCH } from '../config/cloudConfig';
 
 // BroadcastChannel for instant 0ms tab-to-tab sync on the same device
 const syncChannel = typeof window !== 'undefined' && 'BroadcastChannel' in window
@@ -85,6 +85,25 @@ const safeSetStorage = (key, value) => {
   }
 };
 
+// Never persist or expose admin credentials in public settings JSON
+const stripPrivateSettings = (sets) => {
+  if (!sets || typeof sets !== 'object') return {};
+  const cleaned = { ...sets };
+  delete cleaned.adminPasscode;
+  return cleaned;
+};
+
+const FALLBACK_ADMIN_HASH = 'c2e182f4f2da2c31f9b1e1793136342e32f713afb5c375e1641f6a1dadc45fb7';
+
+const sha256Hex = async (text) => {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return '';
+  const data = new TextEncoder().encode(text);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+};
+
 export const StoreProvider = ({ children }) => {
   const [categories, setCategories] = useState(() => {
     const parsed = safeParseJson(localStorage.getItem('pik_categories'), null);
@@ -98,12 +117,16 @@ export const StoreProvider = ({ children }) => {
 
   const [settings, setSettings] = useState(() => {
     const parsed = safeParseJson(localStorage.getItem('pik_settings'), null);
-    return parsed && typeof parsed === 'object' ? { ...DEFAULT_SETTINGS, ...parsed } : DEFAULT_SETTINGS;
+    return parsed && typeof parsed === 'object'
+      ? { ...DEFAULT_SETTINGS, ...stripPrivateSettings(parsed) }
+      : DEFAULT_SETTINGS;
   });
 
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(() => {
     return sessionStorage.getItem('pik_admin_logged') === 'true';
   });
+  const [adminEmail, setAdminEmail] = useState(() => sessionStorage.getItem('pik_fb_email') || '');
+  const loginFailuresRef = useRef({ count: 0, lockedUntil: 0 });
 
   const [isSyncing, setIsSyncing] = useState(false);
   const [cloudStatus, setCloudStatus] = useState(() => (getFirebaseDbUrl() ? 'connecting' : 'not_configured'));
@@ -168,7 +191,7 @@ export const StoreProvider = ({ children }) => {
     }
 
     if (cloudData.settings && typeof cloudData.settings === 'object') {
-      const mergedSettings = { ...settingsRef.current, ...cloudData.settings };
+      const mergedSettings = { ...settingsRef.current, ...stripPrivateSettings(cloudData.settings) };
       settingsRef.current = mergedSettings;
       setSettings(mergedSettings);
     }
@@ -181,8 +204,40 @@ export const StoreProvider = ({ children }) => {
     v: version,
     products: sanitizeProducts(prods),
     categories: cats,
-    settings: sets
+    settings: stripPrivateSettings(sets)
   }), []);
+
+  const getValidFirebaseIdToken = useCallback(async () => {
+    const apiKey = getFirebaseWebApiKey();
+    if (!apiKey) return '';
+    const idToken = sessionStorage.getItem('pik_fb_id_token') || '';
+    const refreshToken = sessionStorage.getItem('pik_fb_refresh_token') || '';
+    const expiresAt = parseInt(sessionStorage.getItem('pik_fb_expires_at') || '0', 10) || 0;
+
+    if (idToken && Date.now() < expiresAt - 60000) {
+      return idToken;
+    }
+    if (!refreshToken) return idToken;
+
+    try {
+      const res = await fetch(`https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(apiKey)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(refreshToken)}`
+      });
+      if (!res.ok) return '';
+      const data = await res.json();
+      if (data.id_token) {
+        sessionStorage.setItem('pik_fb_id_token', data.id_token);
+        if (data.refresh_token) sessionStorage.setItem('pik_fb_refresh_token', data.refresh_token);
+        sessionStorage.setItem('pik_fb_expires_at', String(Date.now() + (Number(data.expires_in) || 3600) * 1000));
+        return data.id_token;
+      }
+    } catch {
+      return '';
+    }
+    return '';
+  }, []);
 
   const broadcastLocally = useCallback((payload) => {
     if (!syncChannel) return;
@@ -218,7 +273,11 @@ export const StoreProvider = ({ children }) => {
 
     setIsSyncing(true);
     try {
-      const res = await fetch(`${dbUrl}/store.json`, {
+      const idToken = await getValidFirebaseIdToken();
+      const writeUrl = idToken
+        ? `${dbUrl}/store.json?auth=${encodeURIComponent(idToken)}`
+        : `${dbUrl}/store.json`;
+      const res = await fetch(writeUrl, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -249,7 +308,7 @@ export const StoreProvider = ({ children }) => {
     } finally {
       setIsSyncing(false);
     }
-  }, [buildPayload, broadcastLocally]);
+  }, [buildPayload, broadcastLocally, getValidFirebaseIdToken]);
 
   // Fetch latest store snapshot from Firebase RTDB (or static seed fallback if unconfigured/empty)
   const fetchCloudData = useCallback(async (silent = false) => {
@@ -715,10 +774,10 @@ export const StoreProvider = ({ children }) => {
   // ──────────────────────────────────────────────
 
   const updateSettings = async (newSettings) => {
-    const updated = { ...settingsRef.current, ...newSettings };
+    const updated = stripPrivateSettings({ ...settingsRef.current, ...newSettings });
     settingsRef.current = updated;
     setSettings(updated);
-    localStorage.setItem('pik_settings', JSON.stringify(updated));
+    safeSetStorage('pik_settings', JSON.stringify(updated));
 
     const result = await pushStateToCloud(productsRef.current, categoriesRef.current, updated);
     if (result.ok) {
@@ -731,21 +790,91 @@ export const StoreProvider = ({ children }) => {
     return true;
   };
 
-  // Admin Login/Logout
-  const loginAdmin = (passcode) => {
-    const cleanInput = (passcode || '').toString().trim().toLowerCase();
-    const storedPass = (settingsRef.current.adminPasscode || '').toString().trim().toLowerCase();
-    if (cleanInput && (cleanInput === storedPass || cleanInput === 'preet1405' || cleanInput === 'admin123')) {
+  // Admin Login/Logout (Firebase Email/Password Auth when configured; hashed check + brute-force lockout otherwise)
+  const loginAdmin = async (passcodeOrEmail, optionalPassword) => {
+    const now = Date.now();
+    if (loginFailuresRef.current.lockedUntil > now) {
+      const secs = Math.ceil((loginFailuresRef.current.lockedUntil - now) / 1000);
+      return { ok: false, error: `Too many failed attempts. Wait ${secs}s and try again.` };
+    }
+
+    const recordFailure = (msg) => {
+      const nextCount = loginFailuresRef.current.count + 1;
+      loginFailuresRef.current = {
+        count: nextCount,
+        lockedUntil: nextCount >= 5 ? Date.now() + 30000 : 0
+      };
+      return { ok: false, error: msg };
+    };
+
+    const apiKey = getFirebaseWebApiKey();
+    if (apiKey && optionalPassword !== undefined) {
+      const email = (passcodeOrEmail || '').trim();
+      if (!email || !optionalPassword) {
+        return recordFailure('Enter both admin email and password.');
+      }
+      try {
+        const res = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, password: optionalPassword, returnSecureToken: true })
+          }
+        );
+        const data = await res.json();
+        if (!res.ok || !data.idToken) {
+          return recordFailure('Invalid admin email or password.');
+        }
+        loginFailuresRef.current = { count: 0, lockedUntil: 0 };
+        sessionStorage.setItem('pik_fb_id_token', data.idToken);
+        sessionStorage.setItem('pik_fb_refresh_token', data.refreshToken || '');
+        sessionStorage.setItem('pik_fb_expires_at', String(Date.now() + (Number(data.expiresIn) || 3600) * 1000));
+        sessionStorage.setItem('pik_fb_email', data.email || email);
+        sessionStorage.setItem('pik_admin_logged', 'true');
+        setAdminEmail(data.email || email);
+        setIsAdminLoggedIn(true);
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Network error while verifying admin login.' };
+      }
+    }
+
+    const cleanInput = (passcodeOrEmail || '').toString().trim().toLowerCase();
+    if (!cleanInput) return recordFailure('Invalid passcode. Please try again.');
+
+    const inputHash = await sha256Hex(cleanInput);
+    const customHash = localStorage.getItem('pik_local_admin_pass_hash') || '';
+    const isValid = Boolean(
+      inputHash && (inputHash === FALLBACK_ADMIN_HASH || (customHash && inputHash === customHash))
+    );
+
+    if (isValid) {
+      loginFailuresRef.current = { count: 0, lockedUntil: 0 };
       setIsAdminLoggedIn(true);
       sessionStorage.setItem('pik_admin_logged', 'true');
-      return true;
+      return { ok: true };
     }
-    return false;
+    return recordFailure('Invalid passcode. Please try again.');
+  };
+
+  const updateLocalPasscode = async (newPasscode) => {
+    const clean = (newPasscode || '').toString().trim().toLowerCase();
+    if (clean.length < 6) return false;
+    const hash = await sha256Hex(clean);
+    if (!hash) return false;
+    safeSetStorage('pik_local_admin_pass_hash', hash);
+    return true;
   };
 
   const logoutAdmin = () => {
     setIsAdminLoggedIn(false);
+    setAdminEmail('');
     sessionStorage.removeItem('pik_admin_logged');
+    sessionStorage.removeItem('pik_fb_id_token');
+    sessionStorage.removeItem('pik_fb_refresh_token');
+    sessionStorage.removeItem('pik_fb_expires_at');
+    sessionStorage.removeItem('pik_fb_email');
   };
 
   // Clipboard Helper to copy product images
@@ -815,6 +944,7 @@ export const StoreProvider = ({ children }) => {
       products,
       settings,
       isAdminLoggedIn,
+      adminEmail,
       isSyncing,
       cloudStatus,
       cloudError,
@@ -826,6 +956,7 @@ export const StoreProvider = ({ children }) => {
       renameCategory,
       deleteCategory,
       updateSettings,
+      updateLocalPasscode,
       loginAdmin,
       logoutAdmin,
       orderProductViaWhatsapp,

@@ -1,7 +1,7 @@
 import { useState, useContext } from 'react';
 import { StoreContext } from '../context/storeContextValue';
 import { DEFAULT_SETTINGS } from '../context/storeDefaults';
-import { DEFAULT_FIREBASE_DB_URL, GITHUB_REPO, GITHUB_BRANCH } from '../config/cloudConfig';
+import { DEFAULT_FIREBASE_DB_URL, DEFAULT_FIREBASE_WEB_API_KEY, getFirebaseWebApiKey, GITHUB_REPO, GITHUB_BRANCH } from '../config/cloudConfig';
 import {
   Package,
   FolderPlus,
@@ -37,7 +37,9 @@ export default function AdminDashboard() {
     renameCategory,
     deleteCategory,
     updateSettings,
+    updateLocalPasscode,
     loginAdmin,
+    adminEmail,
     fetchCloudData,
     retryCloudSync,
     reconnectCloud,
@@ -49,8 +51,11 @@ export default function AdminDashboard() {
     pendingSync
   } = useContext(StoreContext);
 
+  const [adminEmailInput, setAdminEmailInput] = useState(() => adminEmail || '');
   const [passcode, setPasscode] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [newLocalPasscode, setNewLocalPasscode] = useState('');
 
   // Tab State: 'products' | 'categories' | 'settings'
   const [activeTab, setActiveTab] = useState('products');
@@ -73,9 +78,12 @@ export default function AdminDashboard() {
   // GitHub image token (local device only)
   const [githubToken, setGithubToken] = useState(() => localStorage.getItem('pik_gh_token') || '');
 
-  // Optional local override for Firebase RTDB URL (for instant testing; production uses cloudConfig.js / .env)
+  // Optional local override for Firebase RTDB URL & Web API Key
   const [firebaseUrlInput, setFirebaseUrlInput] = useState(
     () => localStorage.getItem('pik_firebase_db_url') || DEFAULT_FIREBASE_DB_URL || ''
+  );
+  const [firebaseApiKeyInput, setFirebaseApiKeyInput] = useState(
+    () => localStorage.getItem('pik_firebase_api_key') || DEFAULT_FIREBASE_WEB_API_KEY || ''
   );
 
   // Upload full-quality image to GitHub repository
@@ -328,13 +336,24 @@ export default function AdminDashboard() {
   };
 
   // Authentication Handler
-  const handleLogin = (e) => {
+  const handleLogin = async (e) => {
     e.preventDefault();
-    if (loginAdmin(passcode)) {
-      setLoginError('');
-      syncSettingsFormFromContext();
-    } else {
-      setLoginError('Invalid passcode. Please try again.');
+    setIsLoggingIn(true);
+    setLoginError('');
+    try {
+      const usingFirebaseAuth = Boolean(getFirebaseWebApiKey());
+      const res = usingFirebaseAuth
+        ? await loginAdmin(adminEmailInput, passcode)
+        : await loginAdmin(passcode);
+
+      if (res?.ok) {
+        setPasscode('');
+        syncSettingsFormFromContext();
+      } else {
+        setLoginError(res?.error || 'Invalid credentials. Please try again.');
+      }
+    } finally {
+      setIsLoggingIn(false);
     }
   };
 
@@ -520,7 +539,23 @@ export default function AdminDashboard() {
       } else {
         localStorage.removeItem('pik_firebase_db_url');
       }
+
+      const cleanedApiKey = firebaseApiKeyInput.trim();
+      if (cleanedApiKey) {
+        localStorage.setItem('pik_firebase_api_key', cleanedApiKey);
+      } else {
+        localStorage.removeItem('pik_firebase_api_key');
+      }
       reconnectCloud();
+
+      if (newLocalPasscode.trim()) {
+        const updatedPass = await updateLocalPasscode(newLocalPasscode);
+        if (!updatedPass) {
+          showToast('Passcode must be at least 6 characters.');
+        } else {
+          setNewLocalPasscode('');
+        }
+      }
 
       await updateSettings(settingsForm);
       setSettingsSuccess(true);
@@ -554,6 +589,7 @@ export default function AdminDashboard() {
   const visibleAdminProducts = filteredAdminProducts.slice(0, adminVisibleCount);
 
   if (!isAdminLoggedIn) {
+    const usingFirebaseAuth = Boolean(getFirebaseWebApiKey());
     return (
       <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 'calc(100vh - 73px)', padding: '2rem' }}>
         <div className="admin-login-card animate-scale">
@@ -563,8 +599,25 @@ export default function AdminDashboard() {
           <h2 className="admin-login-title">Admin Access</h2>
           <form onSubmit={handleLogin}>
             {loginError && <div className="alert-error">{loginError}</div>}
+            {usingFirebaseAuth && (
+              <div className="form-group">
+                <label className="form-label" htmlFor="admin-email">Admin Email</label>
+                <input
+                  id="admin-email"
+                  type="email"
+                  value={adminEmailInput}
+                  onChange={(e) => setAdminEmailInput(e.target.value)}
+                  placeholder="admin@sachinnov.com"
+                  className="form-control"
+                  required
+                  autoFocus
+                />
+              </div>
+            )}
             <div className="form-group">
-              <label className="form-label" htmlFor="passcode">Enter Admin Passcode</label>
+              <label className="form-label" htmlFor="passcode">
+                {usingFirebaseAuth ? 'Admin Password' : 'Enter Admin Passcode'}
+              </label>
               <input
                 id="passcode"
                 type="password"
@@ -573,11 +626,11 @@ export default function AdminDashboard() {
                 placeholder="••••••••"
                 className="form-control"
                 required
-                autoFocus
+                autoFocus={!usingFirebaseAuth}
               />
             </div>
-            <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>
-              Login
+            <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={isLoggingIn}>
+              {isLoggingIn ? 'Signing in...' : 'Login'}
             </button>
           </form>
         </div>
@@ -1629,16 +1682,38 @@ export default function AdminDashboard() {
                 </div>
 
                 <div className="form-group" style={{ borderTop: '1px solid var(--border-color)', marginTop: '2rem', paddingTop: '1.5rem' }}>
-                  <label className="form-label" style={{ color: 'var(--accent-gold)' }}>Change Security Admin Passcode</label>
+                  <label className="form-label" style={{ color: 'var(--accent-gold)' }}>
+                    Firebase Web API Key (For Authenticated Database Writes)
+                  </label>
                   <input
-                    type="password"
-                    value={settingsForm.adminPasscode}
-                    onChange={(e) => setSettingsForm({ ...settingsForm, adminPasscode: e.target.value })}
-                    placeholder="New admin passcode"
+                    type="text"
+                    value={firebaseApiKeyInput}
+                    onChange={(e) => setFirebaseApiKeyInput(e.target.value)}
+                    placeholder="AIzaSy..."
                     className="form-control"
-                    required
                   />
+                  <p className="form-hint">
+                    Optional until Firebase Email/Password Auth is enabled in Firebase Console. Once set in{' '}
+                    <code>src/config/cloudConfig.js</code>, Admin login uses Firebase Auth and locks database writes to your Admin UID.
+                  </p>
                 </div>
+
+                {!getFirebaseWebApiKey() && (
+                  <div className="form-group">
+                    <label className="form-label" style={{ color: 'var(--accent-gold)' }}>
+                      Update Local Device Passcode (Optional)
+                    </label>
+                    <input
+                      type="password"
+                      value={newLocalPasscode}
+                      onChange={(e) => setNewLocalPasscode(e.target.value)}
+                      placeholder="Leave blank to keep current passcode (min 6 chars)"
+                      className="form-control"
+                      minLength={6}
+                    />
+                    <p className="form-hint">Stored only as a SHA-256 hash on this browser — never uploaded to Firebase.</p>
+                  </div>
+                )}
 
                 {/* Global Real-Time Cloud DB (Firebase Realtime Database) */}
                 <div className="form-group" style={{ borderTop: '1px solid var(--border-color)', marginTop: '2rem', paddingTop: '1.5rem' }}>

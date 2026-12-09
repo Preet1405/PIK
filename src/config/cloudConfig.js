@@ -1,14 +1,14 @@
-// Global Real-Time Cloud Sync configuration
-// To enable instant worldwide real-time updates (India + abroad) on sachinnov.com:
-// 1. Create a free Firebase project at https://console.firebase.google.com
-// 2. Enable Realtime Database (Start in test mode or allow public read / auth write)
-// 3. Copy your database URL (e.g. https://your-app-default-rtdb.firebaseio.com)
-// 4. Paste it below or set VITE_FIREBASE_DB_URL in .env / GitHub Actions secrets
-
+// Global Real-Time Cloud Sync & Firebase Auth configuration
 export const DEFAULT_FIREBASE_DB_URL = (
   import.meta.env.VITE_FIREBASE_DB_URL ||
   'https://pik-bags-and-covers-default-rtdb.asia-southeast1.firebasedatabase.app'
 ).trim().replace(/\/+$/, '');
+
+// Public Firebase Web API Key (publishable client key from Firebase Project Settings -> Web App)
+export const DEFAULT_FIREBASE_WEB_API_KEY = (
+  import.meta.env.VITE_FIREBASE_WEB_API_KEY ||
+  'AIzaSyAQVHqvg7-B_q7dyc0glKVa1yTLdx2HJyE'
+).trim();
 
 export const GITHUB_REPO = 'Preet1405/PIK';
 export const GITHUB_BRANCH = 'main';
@@ -20,6 +20,14 @@ export function getFirebaseDbUrl() {
     if (localOverride && localOverride.startsWith('https://')) {
       return localOverride;
     }
+  }
+  return '';
+}
+
+export function getFirebaseWebApiKey() {
+  if (DEFAULT_FIREBASE_WEB_API_KEY) return DEFAULT_FIREBASE_WEB_API_KEY;
+  if (typeof window !== 'undefined') {
+    return (localStorage.getItem('pik_firebase_api_key') || '').trim();
   }
   return '';
 }
