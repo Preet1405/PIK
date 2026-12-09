@@ -1,52 +1,12 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { StoreContext } from './storeContextValue';
+import { DEFAULT_CATEGORIES, DEFAULT_PRODUCTS, DEFAULT_SETTINGS } from './storeDefaults';
 import { getFirebaseDbUrl, GITHUB_REPO, GITHUB_BRANCH } from '../config/cloudConfig';
 
 // BroadcastChannel for instant 0ms tab-to-tab sync on the same device
 const syncChannel = typeof window !== 'undefined' && 'BroadcastChannel' in window
   ? new BroadcastChannel('pik_store_channel')
   : null;
-
-const DEFAULT_CATEGORIES = [
-  'COVER',
-  'POUCH',
-  'JEWELERY POUCH',
-  'PUJA BAG'
-];
-
-const DEFAULT_PRODUCTS = [
-  {
-    id: 'prod-1785170619226',
-    name: 'Preet Shah',
-    description: 'Handcrafted premium cover',
-    price: 37363,
-    category: 'COVER',
-    imageUrl: 'https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&q=80&w=600',
-    imageUrls: ['https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&q=80&w=600'],
-    inStock: true
-  },
-  {
-    id: 'prod-1785170560000',
-    name: 'Kurta Cover',
-    description: 'Designer protective saree/kurta bag',
-    price: 250,
-    category: 'COVER',
-    imageUrl: 'https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&q=80&w=600',
-    imageUrls: ['https://images.unsplash.com/photo-1513151233558-d860c5398176?auto=format&fit=crop&q=80&w=600'],
-    inStock: true
-  }
-];
-
-const DEFAULT_SETTINGS = {
-  storeName: 'SACHIN NOVELTY ',
-  whatsappNumber: '9869468143',
-  currency: '₹',
-  tagline: '🙏',
-  description: '🙏',
-  heroImage: 'https://images.unsplash.com/photo-1544816155-12df9643f363?auto=format&fit=crop&q=80&w=1600',
-  adminPasscode: 'Preet1405',
-  apkUrl: ''
-};
 
 let toastTimer = null;
 const showToast = (message) => {

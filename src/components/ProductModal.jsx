@@ -1,4 +1,5 @@
 import { useContext, useState, useRef, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { StoreContext } from '../context/storeContextValue';
 import {
   MessageSquare,
@@ -151,14 +152,16 @@ export default function ProductModal({ product, onClose }) {
   };
 
   // Desktop Amazon-style hover lens tracking
+  const hoverZoomEnabled = settings.showHoverZoom !== false;
+
   const handleMouseEnter = () => {
-    if (canHoverZoom && activeImage) {
+    if (canHoverZoom && hoverZoomEnabled && activeImage) {
       setIsHoverZoom(true);
     }
   };
 
   const handleMouseMove = (e) => {
-    if (!canHoverZoom) return;
+    if (!canHoverZoom || !hoverZoomEnabled) return;
     if (!isHoverZoom) setIsHoverZoom(true);
     const rect = e.currentTarget.getBoundingClientRect();
     const x = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
@@ -302,10 +305,12 @@ export default function ProductModal({ product, onClose }) {
             <span>Back to Products</span>
           </button>
 
-          <button className="share-product-btn" onClick={handleShareProduct} title="Share this product">
-            <Share2 size={15} />
-            <span>Share</span>
-          </button>
+          {settings.showShareBtn !== false && (
+            <button className="share-product-btn" onClick={handleShareProduct} title="Share this product">
+              <Share2 size={15} />
+              <span>Share</span>
+            </button>
+          )}
         </div>
 
         <div className="product-detail-grid amazon-style-grid">
@@ -455,6 +460,9 @@ export default function ProductModal({ product, onClose }) {
               <div className="product-detail-price">
                 {settings.currency}{(Number(product.price) || 0).toLocaleString()}
               </div>
+              <span style={{ display: 'block', fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>
+                Transparent pricing • Zero hidden fees • Any delivery cost confirmed upfront
+              </span>
             </div>
 
             <div className="product-detail-about">
@@ -477,8 +485,8 @@ export default function ProductModal({ product, onClose }) {
         </div>
       </div>
 
-      {/* ─── Fullscreen Amazon-Style HD Lightbox (Multi-level Zoom + Pan + Pinch + Thumbnail Switcher) ─── */}
-      {isLightboxOpen && (
+      {/* ─── Fullscreen Amazon-Style HD Lightbox (Portaled to body for true viewport centering on mobile) ─── */}
+      {isLightboxOpen && createPortal(
         <div
           className="lightbox-overlay"
           onClick={closeLightbox}
@@ -569,7 +577,7 @@ export default function ProductModal({ product, onClose }) {
                     className={`lightbox-thumb-btn ${idx === safeImgIndex ? 'active' : ''}`}
                     onClick={() => selectImage(idx)}
                   >
-                    <img src={imgUrl} alt={`Thumb ${idx + 1}`} />
+                    <img src={imgUrl} alt={`${product.name} preview ${idx + 1}`} />
                   </button>
                 ))}
               </div>
@@ -578,7 +586,8 @@ export default function ProductModal({ product, onClose }) {
               {safeImgIndex + 1} / {images.length || 1} • {zoomScale > 1 ? 'Drag to inspect • Tap to reset' : 'Tap or pinch to zoom HD'}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

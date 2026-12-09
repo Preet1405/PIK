@@ -4,13 +4,14 @@ import Hero from '../components/Hero';
 import CategorySelector from '../components/CategorySelector';
 import ProductCard from '../components/ProductCard';
 import ProductModal from '../components/ProductModal';
+import LegalAndInfoPages, { InquiryForm } from '../components/LegalAndInfoPages';
+import SiteFooter from '../components/SiteFooter';
 import {
   Search,
   ArrowUpDown,
   Sparkles,
   Mail,
   PhoneCall,
-  MessageSquare,
   MapPin,
   ExternalLink
 } from 'lucide-react';
@@ -23,7 +24,11 @@ const getInitialProductIdFromUrl = () => {
   return params.get('product') || null;
 };
 
-export default function Storefront() {
+export default function Storefront({
+  activePage,
+  onOpenPage,
+  onClearPage
+}) {
   const { products, settings } = useContext(StoreContext);
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -83,6 +88,11 @@ export default function Storefront() {
     }, 50);
   };
 
+  const handleOpenCatalog = () => {
+    setSelectedProductId(null);
+    if (onClearPage) onClearPage('products');
+  };
+
   // Filter products
   const filteredProducts = products
     .filter((product) => {
@@ -116,16 +126,31 @@ export default function Storefront() {
   };
 
   const handleContactAction = (type) => {
+    const email = settings.businessEmail || 'bagscovers1978@gmail.com';
     if (type === 'email') {
-      window.open('mailto:bagscovers1978@gmail.com', '_blank');
+      window.open(`mailto:${email}`, '_blank');
     } else if (type === 'call') {
-      window.open('tel:9869468143', '_blank');
-    } else if (type === 'whatsapp') {
-      window.open('https://wa.me/919869468143?text=Hello%20PIK%20Bags%20%26%20Covers!', '_blank');
+      window.open(`tel:${settings.whatsappNumber || '9869468143'}`, '_blank');
     } else if (type === 'map') {
       window.open('https://maps.app.goo.gl/5MZBfiAMHytTAoQM8?g_st=ic', '_blank');
     }
   };
+
+  if (activePage) {
+    return (
+      <div className="storefront-page animate-fade">
+        <LegalAndInfoPages
+          page={activePage}
+          onBackToShop={() => onClearPage && onClearPage()}
+          onOpenPage={onOpenPage}
+        />
+        <SiteFooter
+          onOpenPage={onOpenPage}
+          onOpenCatalog={handleOpenCatalog}
+        />
+      </div>
+    );
+  }
 
   if (selectedProduct) {
     return (
@@ -134,13 +159,10 @@ export default function Storefront() {
           product={selectedProduct}
           onClose={handleCloseModal}
         />
-        <footer className="footer">
-          <p className="footer-text">
-            &copy; {new Date().getFullYear()} <strong>{settings.storeName}</strong>. All rights reserved.
-            <br />
-            Powered by <span style={{ fontWeight: '600' }}>VOLITECH</span>.
-          </p>
-        </footer>
+        <SiteFooter
+          onOpenPage={onOpenPage}
+          onOpenCatalog={handleOpenCatalog}
+        />
       </div>
     );
   }
@@ -246,66 +268,78 @@ export default function Storefront() {
           <h2 className="section-title">Get In Touch</h2>
         </div>
 
-        <div className="contact-grid">
-          <div className="contact-cards-container">
-            <div className="contact-card" onClick={() => handleContactAction('whatsapp')}>
-              <div className="contact-card-icon-wrap" style={{ background: 'rgba(37, 211, 102, 0.1)', color: 'var(--accent-whatsapp)' }}>
-                <MessageSquare size={24} />
+        <div className="contact-grid" style={{ gridTemplateColumns: settings.showInquiryForm !== false ? undefined : '1fr' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+            <div className="contact-cards-container">
+              <div className="contact-card" onClick={() => handleContactAction('call')}>
+                <div className="contact-card-icon-wrap" style={{ background: 'rgba(231, 111, 81, 0.1)', color: 'var(--accent-coral)' }}>
+                  <PhoneCall size={24} />
+                </div>
+                <span className="contact-card-title">Call Us Direct</span>
               </div>
-              <span className="contact-card-title">WhatsApp Support</span>
+
+              <div className="contact-card" onClick={() => handleContactAction('email')}>
+                <div className="contact-card-icon-wrap" style={{ background: 'rgba(128, 44, 92, 0.1)', color: 'var(--accent-gold)' }}>
+                  <Mail size={24} />
+                </div>
+                <span className="contact-card-title">Email Inquiry</span>
+              </div>
+
+              <div className="contact-card" style={{ gridColumn: '1 / -1' }} onClick={() => handleContactAction('map')}>
+                <div className="contact-card-icon-wrap" style={{ background: 'rgba(128, 44, 92, 0.1)', color: 'var(--accent-gold)' }}>
+                  <MapPin size={24} />
+                </div>
+                <span className="contact-card-title">Our Location</span>
+                <span className="contact-card-value" style={{ fontSize: '0.8rem', textAlign: 'center' }}>
+                  {settings.businessAddress || 'Avishkar Towers, Borivali West, Mumbai'}
+                </span>
+              </div>
             </div>
 
-            <div className="contact-card" onClick={() => handleContactAction('call')}>
-              <div className="contact-card-icon-wrap" style={{ background: 'rgba(231, 111, 81, 0.1)', color: 'var(--accent-coral)' }}>
-                <PhoneCall size={24} />
+            {settings.showMapEmbed !== false && (
+              <div className="contact-map-card">
+                <a
+                  href="https://maps.app.goo.gl/5MZBfiAMHytTAoQM8?g_st=ic"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="contact-map-frame-wrap"
+                  title="Open Sachin Novelty location in Google Maps"
+                >
+                  <iframe
+                    src="https://maps.google.com/maps?q=Sachin+Novelty+Avishkar+Towers+Borivali+West+Mumbai&t=&z=16&ie=UTF8&iwloc=B&output=embed"
+                    className="contact-map-iframe"
+                    loading="lazy"
+                    referrerPolicy="no-referrer-when-downgrade"
+                    title="PIK Location Map"
+                    tabIndex={-1}
+                  />
+                  <span className="contact-map-pin-badge">
+                    <MapPin size={12} />
+                    <span>Sachin Novelty • Fixed Shop Pin</span>
+                  </span>
+                </a>
+                <button
+                  className="btn btn-secondary"
+                  onClick={() => handleContactAction('map')}
+                  style={{ width: '100%' }}
+                >
+                  <ExternalLink size={16} />
+                  <span>Open in Google Maps</span>
+                </button>
               </div>
-              <span className="contact-card-title">Call Us Direct</span>
-            </div>
-
-            <div className="contact-card" onClick={() => handleContactAction('email')}>
-              <div className="contact-card-icon-wrap" style={{ background: 'rgba(128, 44, 92, 0.1)', color: 'var(--accent-gold)' }}>
-                <Mail size={24} />
-              </div>
-              <span className="contact-card-title">Email Inquiry</span>
-            </div>
-
-            <div className="contact-card" onClick={() => handleContactAction('map')}>
-              <div className="contact-card-icon-wrap" style={{ background: 'rgba(128, 44, 92, 0.1)', color: 'var(--accent-gold)' }}>
-                <MapPin size={24} />
-              </div>
-              <span className="contact-card-title">Our Location</span>
-              <span className="contact-card-value" style={{ fontSize: '0.8rem', textAlign: 'center' }}>Avishkar Towers, Borivali West, Mumbai</span>
-            </div>
+            )}
           </div>
 
-          <div className="contact-map-card">
-            <iframe
-              src="https://maps.google.com/maps?q=Sachin+Novelty+Avishkar+Towers+Borivali+West+Mumbai&t=&z=16&ie=UTF8&iwloc=&output=embed"
-              className="contact-map-iframe"
-              allowFullScreen=""
-              loading="lazy"
-              referrerPolicy="no-referrer-when-downgrade"
-              title="PIK Location Map"
-            />
-            <button
-              className="btn btn-secondary"
-              onClick={() => handleContactAction('map')}
-              style={{ width: '100%' }}
-            >
-              <ExternalLink size={16} />
-              <span>Open in Google Maps</span>
-            </button>
-          </div>
+          {settings.showInquiryForm !== false && (
+            <InquiryForm settings={settings} onOpenPage={onOpenPage} />
+          )}
         </div>
       </section>
 
-      <footer className="footer">
-        <p className="footer-text">
-          &copy; {new Date().getFullYear()} <strong>{settings.storeName}</strong>. All rights reserved.
-          <br />
-          Powered by <span style={{ fontWeight: '600' }}>VOLITECH</span>.
-        </p>
-      </footer>
+      <SiteFooter
+        onOpenPage={onOpenPage}
+        onOpenCatalog={handleOpenCatalog}
+      />
     </div>
   );
 }

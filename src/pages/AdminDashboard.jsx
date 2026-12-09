@@ -1,5 +1,6 @@
 import { useState, useContext } from 'react';
 import { StoreContext } from '../context/storeContextValue';
+import { DEFAULT_SETTINGS } from '../context/storeDefaults';
 import { DEFAULT_FIREBASE_DB_URL, GITHUB_REPO, GITHUB_BRANCH } from '../config/cloudConfig';
 import {
   Package,
@@ -17,7 +18,8 @@ import {
   AlertTriangle,
   Wifi,
   Star,
-  Search
+  Search,
+  FileText
 } from 'lucide-react';
 
 const ADMIN_PAGE_SIZE = 30;
@@ -287,28 +289,42 @@ export default function AdminDashboard() {
   const [renamingCat, setRenamingCat] = useState(null);
   const [renamingCatName, setRenamingCatName] = useState('');
 
-  const [settingsForm, setSettingsForm] = useState({
-    storeName: settings.storeName,
-    whatsappNumber: settings.whatsappNumber,
-    currency: settings.currency,
-    tagline: settings.tagline,
-    description: settings.description,
-    adminPasscode: settings.adminPasscode,
-    apkUrl: settings.apkUrl || ''
-  });
+  const [settingsForm, setSettingsForm] = useState(() => ({
+    ...DEFAULT_SETTINGS,
+    ...settings
+  }));
 
   const [settingsSuccess, setSettingsSuccess] = useState(false);
 
   const syncSettingsFormFromContext = () => {
     setSettingsForm({
-      storeName: settings.storeName,
-      whatsappNumber: settings.whatsappNumber,
-      currency: settings.currency,
-      tagline: settings.tagline,
-      description: settings.description,
-      adminPasscode: settings.adminPasscode,
-      apkUrl: settings.apkUrl || ''
+      ...DEFAULT_SETTINGS,
+      ...settings
     });
+  };
+
+  const handleResetLegalDefaults = () => {
+    if (!window.confirm('Restore default Privacy Policy, Terms, About, and Pricing text?')) return;
+    setSettingsForm((prev) => ({
+      ...prev,
+      grievanceSlaNote: DEFAULT_SETTINGS.grievanceSlaNote,
+      aboutHeadline: DEFAULT_SETTINGS.aboutHeadline,
+      aboutWhatWeMake: DEFAULT_SETTINGS.aboutWhatWeMake,
+      aboutServiceNote: DEFAULT_SETTINGS.aboutServiceNote,
+      pricingProductNote: DEFAULT_SETTINGS.pricingProductNote,
+      pricingBulkNote: DEFAULT_SETTINGS.pricingBulkNote,
+      pricingShippingDetails: DEFAULT_SETTINGS.pricingShippingDetails,
+      pricingPaymentNote: DEFAULT_SETTINGS.pricingPaymentNote,
+      privacyIntro: DEFAULT_SETTINGS.privacyIntro,
+      privacyThirdPartyNote: DEFAULT_SETTINGS.privacyThirdPartyNote,
+      privacyCookiesNote: DEFAULT_SETTINGS.privacyCookiesNote,
+      privacyRightsNote: DEFAULT_SETTINGS.privacyRightsNote,
+      termsAcceptance: DEFAULT_SETTINGS.termsAcceptance,
+      termsPricing: DEFAULT_SETTINGS.termsPricing,
+      termsProducts: DEFAULT_SETTINGS.termsProducts,
+      termsNoRefund: DEFAULT_SETTINGS.termsNoRefund,
+      termsLaw: DEFAULT_SETTINGS.termsLaw
+    }));
   };
 
   // Authentication Handler
@@ -586,6 +602,16 @@ export default function AdminDashboard() {
         >
           <FolderPlus size={18} />
           <span>Categories</span>
+        </button>
+        <button
+          className={`admin-tab-btn ${activeTab === 'legal' ? 'active' : ''}`}
+          onClick={() => {
+            syncSettingsFormFromContext();
+            setActiveTab('legal');
+          }}
+        >
+          <FileText size={18} />
+          <span>Legal &amp; Features</span>
         </button>
         <button
           className={`admin-tab-btn ${activeTab === 'settings' ? 'active' : ''}`}
@@ -905,7 +931,7 @@ export default function AdminDashboard() {
                     />
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+                  <div className="form-two-col">
                     <div className="form-group">
                       <label className="form-label">Price ({settings.currency})</label>
                       <input
@@ -1187,6 +1213,270 @@ export default function AdminDashboard() {
           </div>
         )}
 
+        {/* Legal & Features Tab */}
+        {activeTab === 'legal' && (
+          <div>
+            <div className="admin-tab-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+              <span>Privacy, Terms, Pages &amp; Feature Controls</span>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={handleResetLegalDefaults}
+                style={{ fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}
+              >
+                Reset Legal Text to Defaults
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSettingsSubmit}
+              style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-lg)', padding: '2rem', maxWidth: '880px' }}
+            >
+              {settingsSuccess && (
+                <div className="alert-error" style={{ background: 'rgba(37, 211, 102, 0.1)', borderColor: 'rgba(37, 211, 102, 0.3)', color: 'var(--accent-whatsapp)', display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1.5rem' }}>
+                  <Check size={16} />
+                  <span>Legal pages &amp; website features updated and synced!</span>
+                </div>
+              )}
+
+              {/* Website Feature Toggles */}
+              <div style={{ marginBottom: '2rem', paddingBottom: '1.5rem', borderBottom: '1px solid var(--border-color)' }}>
+                <h3 style={{ fontSize: '1.1rem', fontFamily: 'var(--font-serif)', marginBottom: '1rem', color: 'var(--accent-gold)' }}>
+                  Website Features (Turn On / Off)
+                </h3>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '0.85rem' }}>
+                  {[
+                    { key: 'showInquiryForm', label: 'Show Contact Inquiry Form' },
+                    { key: 'showMapEmbed', label: 'Show Fixed Shop Google Map' },
+                    { key: 'showInstallAppBtn', label: 'Show Install / Download App Button' },
+                    { key: 'showShareBtn', label: 'Show Share Button on Products' },
+                    { key: 'showHoverZoom', label: 'Enable Desktop 2.5× Hover Zoom' }
+                  ].map((feat) => (
+                    <label
+                      key={feat.key}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '0.65rem',
+                        padding: '0.75rem 1rem',
+                        borderRadius: 'var(--radius-sm)',
+                        border: '1px solid var(--border-color)',
+                        background: 'var(--bg-primary)',
+                        cursor: 'pointer',
+                        fontSize: '0.88rem'
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={settingsForm[feat.key] !== false}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, [feat.key]: e.target.checked })}
+                        style={{ width: '17px', height: '17px', accentColor: 'var(--accent-gold)' }}
+                      />
+                      <span>{feat.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {/* Privacy Policy */}
+              <div style={{ marginBottom: '2rem', paddingBottom: '1.5rem', borderBottom: '1px solid var(--border-color)' }}>
+                <h3 style={{ fontSize: '1.1rem', fontFamily: 'var(--font-serif)', marginBottom: '1rem', color: 'var(--accent-gold)' }}>
+                  Privacy Policy Content
+                </h3>
+                <div className="form-group">
+                  <label className="form-label">1. Information We Collect (DPDP Intro)</label>
+                  <textarea
+                    value={settingsForm.privacyIntro}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, privacyIntro: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '85px' }}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">2. Third-Party Services Note</label>
+                  <textarea
+                    value={settingsForm.privacyThirdPartyNote}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, privacyThirdPartyNote: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '70px' }}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">3. Cookies &amp; Browser Storage Note</label>
+                  <textarea
+                    value={settingsForm.privacyCookiesNote}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, privacyCookiesNote: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '70px' }}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">4. Customer Data Rights</label>
+                  <textarea
+                    value={settingsForm.privacyRightsNote}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, privacyRightsNote: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '70px' }}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">5. Grievance Officer 48-Hour SLA Text</label>
+                  <textarea
+                    value={settingsForm.grievanceSlaNote}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, grievanceSlaNote: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '70px' }}
+                    required
+                  />
+                </div>
+              </div>
+
+              {/* Terms & Conditions */}
+              <div style={{ marginBottom: '2rem', paddingBottom: '1.5rem', borderBottom: '1px solid var(--border-color)' }}>
+                <h3 style={{ fontSize: '1.1rem', fontFamily: 'var(--font-serif)', marginBottom: '1rem', color: 'var(--accent-gold)' }}>
+                  Terms &amp; Conditions Content
+                </h3>
+                <div className="form-group">
+                  <label className="form-label">1. Acceptance of Terms</label>
+                  <textarea
+                    value={settingsForm.termsAcceptance}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, termsAcceptance: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '70px' }}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">2. Transparent Pricing &amp; Orders</label>
+                  <textarea
+                    value={settingsForm.termsPricing}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, termsPricing: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '70px' }}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">3. Product Descriptions &amp; Media</label>
+                  <textarea
+                    value={settingsForm.termsProducts}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, termsProducts: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '70px' }}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">5. No Monetary Refunds &amp; Damaged Item Support</label>
+                  <textarea
+                    value={settingsForm.termsNoRefund}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, termsNoRefund: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '80px' }}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">6. Governing Law &amp; Jurisdiction</label>
+                  <textarea
+                    value={settingsForm.termsLaw}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, termsLaw: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '70px' }}
+                    required
+                  />
+                </div>
+              </div>
+
+              {/* About Us & Pricing */}
+              <div style={{ marginBottom: '1.5rem' }}>
+                <h3 style={{ fontSize: '1.1rem', fontFamily: 'var(--font-serif)', marginBottom: '1rem', color: 'var(--accent-gold)' }}>
+                  About Us &amp; Pricing Page Content
+                </h3>
+                <div className="form-group">
+                  <label className="form-label">About Us Tagline</label>
+                  <input
+                    type="text"
+                    value={settingsForm.aboutHeadline}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, aboutHeadline: e.target.value })}
+                    className="form-control"
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">About Us — What We Make</label>
+                  <textarea
+                    value={settingsForm.aboutWhatWeMake}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, aboutWhatWeMake: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '75px' }}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">About Us — Direct Service Note</label>
+                  <textarea
+                    value={settingsForm.aboutServiceNote}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, aboutServiceNote: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '75px' }}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Pricing Page — Catalog Pricing Note</label>
+                  <textarea
+                    value={settingsForm.pricingProductNote}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, pricingProductNote: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '70px' }}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Pricing Page — Bulk &amp; Wholesale Note</label>
+                  <textarea
+                    value={settingsForm.pricingBulkNote}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, pricingBulkNote: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '70px' }}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Pricing Page — Shipping &amp; Delivery Details</label>
+                  <textarea
+                    value={settingsForm.pricingShippingDetails}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, pricingShippingDetails: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '70px' }}
+                    required
+                  />
+                </div>
+                <div className="form-group">
+                  <label className="form-label">Pricing Page — Payment &amp; Billing Note</label>
+                  <textarea
+                    value={settingsForm.pricingPaymentNote}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, pricingPaymentNote: e.target.value })}
+                    className="form-control"
+                    style={{ minHeight: '70px' }}
+                    required
+                  />
+                </div>
+              </div>
+
+              <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={isSaving}>
+                <RefreshCw size={16} className={isSaving ? 'animate-spin' : ''} />
+                <span>{isSaving ? 'Saving & Syncing...' : 'Save Legal Pages & Features'}</span>
+              </button>
+            </form>
+          </div>
+        )}
+
         {/* Settings Tab */}
         {activeTab === 'settings' && (
           <div>
@@ -1270,6 +1560,72 @@ export default function AdminDashboard() {
                     className="form-control"
                   />
                   <p className="form-hint">Paste a link to your hosted .apk file if you wish to offer a direct APK download.</p>
+                </div>
+
+                {/* Business & Legal Compliance Details (shown in Footer, Privacy, Grievance, Pricing) */}
+                <div style={{ borderTop: '1px solid var(--border-color)', marginTop: '2rem', paddingTop: '1.5rem' }}>
+                  <h4 style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--accent-gold)', marginBottom: '1rem' }}>
+                    Business &amp; Legal Compliance Details (Indian E-Commerce / Razorpay)
+                  </h4>
+
+                  <div className="form-group">
+                    <label className="form-label">Registered Business Address</label>
+                    <input
+                      type="text"
+                      value={settingsForm.businessAddress}
+                      onChange={(e) => setSettingsForm({ ...settingsForm, businessAddress: e.target.value })}
+                      placeholder="Shop/Office No., Avishkar Towers, Borivali West, Mumbai 400092"
+                      className="form-control"
+                      required
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label">Official Support / Legal Email</label>
+                    <input
+                      type="email"
+                      value={settingsForm.businessEmail}
+                      onChange={(e) => setSettingsForm({ ...settingsForm, businessEmail: e.target.value })}
+                      placeholder="bagscovers1978@gmail.com"
+                      className="form-control"
+                      required
+                    />
+                  </div>
+
+                  <div className="form-two-col">
+                    <div className="form-group">
+                      <label className="form-label">Grievance Officer Name</label>
+                      <input
+                        type="text"
+                        value={settingsForm.grievanceOfficerName}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, grievanceOfficerName: e.target.value })}
+                        placeholder="Full Name of Grievance Officer"
+                        className="form-control"
+                        required
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Support Working Hours</label>
+                      <input
+                        type="text"
+                        value={settingsForm.grievanceOfficerHours}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, grievanceOfficerHours: e.target.value })}
+                        placeholder="Mon – Sat, 10 AM – 7 PM IST"
+                        className="form-control"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label">Pricing &amp; Shipping Transparency Note</label>
+                    <textarea
+                      value={settingsForm.shippingNote}
+                      onChange={(e) => setSettingsForm({ ...settingsForm, shippingNote: e.target.value })}
+                      className="form-control"
+                      style={{ minHeight: '75px' }}
+                    />
+                  </div>
                 </div>
 
                 <div className="form-group" style={{ borderTop: '1px solid var(--border-color)', marginTop: '2rem', paddingTop: '1.5rem' }}>

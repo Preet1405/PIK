@@ -36,14 +36,16 @@ export default function Hero() {
             <span>Browse All Products</span>
             <ArrowRight size={16} />
           </button>
-          <button
-            onClick={handleAppClick}
-            className="btn btn-secondary"
-            style={{ borderRadius: 'var(--radius-full)', padding: '0.8rem 1.75rem', gap: '0.5rem', display: 'inline-flex', alignItems: 'center' }}
-          >
-            <Smartphone size={16} />
-            <span>Install / Download App</span>
-          </button>
+          {settings.showInstallAppBtn !== false && (
+            <button
+              onClick={handleAppClick}
+              className="btn btn-secondary"
+              style={{ borderRadius: 'var(--radius-full)', padding: '0.8rem 1.75rem', gap: '0.5rem', display: 'inline-flex', alignItems: 'center' }}
+            >
+              <Smartphone size={16} />
+              <span>Install / Download App</span>
+            </button>
+          )}
         </div>
       </section>
 
