@@ -41,7 +41,7 @@ export const DEFAULT_SETTINGS = {
   grievanceOfficerName: 'Sachin Novelty Grievance Desk',
   grievanceOfficerHours: 'Mon – Sat, 10:00 AM – 7:00 PM IST',
   grievanceSlaNote: 'In accordance with the Information Technology Act, 2000 and Consumer Protection (E-Commerce) Rules, 2020, we acknowledge complaints within 48 hours and work to resolve them promptly.',
-  shippingNote: 'Pan-India & international delivery available. Exact shipping charges (if applicable) are shared upfront before payment.',
+  shippingNote: 'Pan-India & international delivery available. Shipping charges are calculated automatically based on your delivery address/pincode at checkout (Free Store Pickup in Borivali West, Mumbai).',
   gstNote: 'Transparent pricing with zero hidden charges.',
 
   // Editable About Us copy
@@ -52,8 +52,8 @@ export const DEFAULT_SETTINGS = {
   // Editable Pricing & Shipping copy
   pricingProductNote: 'Every item in our catalog displays its current price upfront. No extra packaging or platform surcharges are added without your confirmation.',
   pricingBulkNote: 'Looking for bulk wedding gifting, custom dimensions, or shop wholesale quantities? Contact us via our Inquiry Form or WhatsApp for a written quote before ordering.',
-  pricingShippingDetails: 'We ship across India and internationally. Standard orders ship from Borivali West, Mumbai; exact courier charges (if applicable) are shared upfront before you confirm payment.',
-  pricingPaymentNote: 'Payments are confirmed via UPI, bank transfer, or approved payment links only after final order & delivery confirmation.',
+  pricingShippingDetails: 'We ship across India and internationally from Borivali West, Mumbai. Delivery charges are automatically calculated at checkout as soon as you enter your shipping address & pincode (Free for Borivali West store pickup).',
+  pricingPaymentNote: 'Prepaid orders only (UPI, GPay/PhonePe, Bank Transfer, or verified online payment links). Cash on Delivery (COD) is not available.',
 
   // Editable Privacy Policy copy
   privacyIntro: 'We follow the Digital Personal Data Protection (DPDP) Act, 2023. We do not require account sign-ups to browse our catalog, and we never ask for unnecessary sensitive information. When you contact us or place an order via WhatsApp, we only collect information strictly necessary to respond and deliver your order.',
@@ -73,5 +73,22 @@ export const DEFAULT_SETTINGS = {
   showMapEmbed: true,
   showInstallAppBtn: true,
   showShareBtn: true,
-  showHoverZoom: true
+  showHoverZoom: true,
+
+  // E-Commerce Checkout, Distance-Based Mumbai & Zone Shipping Settings
+  upiId: '',
+  paymentLinkUrl: '',
+  localBaseShippingFee: 30,
+  localPerKmFee: 3,
+  localMaxShippingFee: 150,
+  maharashtraShippingFee: 90,
+  indiaShippingFee: 130,
+  internationalShippingFee: 1200,
+  freeShippingAbove: 0,
+  enablePickup: true,
+  showQuickWhatsappOrder: true,
+  emailjsServiceId: '',
+  emailjsTemplateId: '',
+  emailjsPublicKey: '',
+  orderWebhookUrl: ''
 };

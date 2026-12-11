@@ -12,12 +12,37 @@ import {
   ChevronLeft,
   ChevronRight,
   Share2,
-  CheckCircle2
+  CheckCircle2,
+  ShoppingCart,
+  Zap,
+  Heart,
+  Truck,
+  MapPin,
+  ShieldCheck,
+  RefreshCw,
+  Plus,
+  Minus
 } from 'lucide-react';
+import ProductCard from './ProductCard';
 
-export default function ProductModal({ product, onClose }) {
-  const { settings, orderProductViaWhatsapp, showToast } = useContext(StoreContext);
+export default function ProductModal({ product, onClose, onSelectProduct }) {
+  const {
+    settings,
+    products,
+    orderProductViaWhatsapp,
+    addToCart,
+    buyNowProduct,
+    toggleWishlist,
+    isInWishlist,
+    getCartQty,
+    deliveryPincode,
+    setDeliveryPincode,
+    calculateShippingDetails,
+    showToast
+  } = useContext(StoreContext);
   const [activeImgIndex, setActiveImgIndex] = useState(0);
+  const [selectedQty, setSelectedQty] = useState(1);
+  const [pinInput, setPinInput] = useState(deliveryPincode || '');
 
   // Desktop Amazon-style hover lens + side zoom panel
   const [isHoverZoom, setIsHoverZoom] = useState(false);
@@ -130,6 +155,47 @@ export default function ProductModal({ product, onClose }) {
   }, [safeImgIndex]);
 
   if (!product) return null;
+
+  const isAvailable = product.inStock !== false;
+  const savedInWishlist = isInWishlist(product.id);
+  const currentInCartQty = getCartQty(product.id);
+
+  // Split multi-line descriptions cleanly into specification rows
+  const specLines = (product.description || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  // Similar products in same category
+  const relatedProducts = products
+    .filter((p) => p.id !== product.id && p.category === product.category)
+    .slice(0, 4);
+
+  const handleCheckPincode = (e) => {
+    e.preventDefault();
+    const cleaned = pinInput.trim();
+    if (!/^\d{6}$/.test(cleaned)) {
+      showToast('Enter a valid 6-digit pincode (e.g. 400092)');
+      return;
+    }
+    setDeliveryPincode(cleaned);
+    showToast(`Delivery check updated for ${cleaned}`);
+  };
+
+  const getPincodeEstimate = (pin) => {
+    if (!pin) return 'Enter pincode to see distance-based shipping from Borivali West (400092) or Free Store Pickup';
+    const isIntl = pin.toLowerCase() === 'intl';
+    const details = calculateShippingDetails(
+      (Number(product.price) || 0) * selectedQty,
+      'courier',
+      { pincode: isIntl ? '' : pin, country: isIntl ? 'International' : 'India' }
+    );
+    if (!details.ready) return 'Enter a valid 6-digit Indian pincode to see exact courier charge.';
+    if (details.distanceKm) {
+      return `${details.area} (~${details.distanceKm} km from Borivali West) • Delivery: ${settings.currency || '₹'}${details.fee} (actual distance charge, zero extra markup)`;
+    }
+    return `${details.zone} • Shipping: ${details.fee === 0 ? 'Free' : `${settings.currency || '₹'}${details.fee}`}`;
+  };
 
   // Main gallery touch swipe (when not zoomed)
   const handleTouchStart = (e) => {
@@ -431,7 +497,7 @@ export default function ProductModal({ product, onClose }) {
             </div>
           </div>
 
-          {/* ─── Right / Details Column (with floating Amazon Hover Zoom Flyout on Desktop) ─── */}
+          {/* ─── Middle / Specs Column (with floating Amazon Hover Zoom Flyout on Desktop) ─── */}
           <div className="product-detail-details" style={{ position: 'relative' }}>
             {isHoverZoom && canHoverZoom && activeImage && (
               <div
@@ -445,44 +511,194 @@ export default function ProductModal({ product, onClose }) {
               </div>
             )}
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', marginBottom: '0.75rem', flexWrap: 'wrap' }}>
+            <div className="ecom-detail-breadcrumb">
+              <span>Home</span>
+              <span>/</span>
+              <span>{product.category}</span>
+              <span>/</span>
+              <span className="current">{product.name}</span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', marginBottom: '0.65rem', flexWrap: 'wrap' }}>
               <span className="product-detail-category" style={{ marginBottom: 0 }}>{product.category}</span>
-              <span className={`stock-pill ${product.inStock ? 'in' : 'out'}`}>
+              <span className={`stock-pill ${isAvailable ? 'in' : 'out'}`}>
                 <CheckCircle2 size={13} />
-                <span>{product.inStock ? 'In Stock' : 'Out of Stock'}</span>
+                <span>{isAvailable ? 'In Stock' : 'Out of Stock'}</span>
               </span>
             </div>
 
             <h1 className="product-detail-title">{product.name}</h1>
 
             <div className="product-detail-price-wrap">
-              <span className="product-detail-price-label">Price</span>
+              <span className="product-detail-price-label">Direct Shop Price</span>
               <div className="product-detail-price">
-                {settings.currency}{(Number(product.price) || 0).toLocaleString()}
+                {settings.currency || '₹'}{(Number(product.price) || 0).toLocaleString()}
               </div>
               <span style={{ display: 'block', fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>
-                Transparent pricing • Zero hidden fees • Any delivery cost confirmed upfront
+                Zero platform markup • Transparent pricing • Shipping shared upfront
               </span>
             </div>
 
-            <div className="product-detail-about">
-              <span className="product-detail-about-title">About this item</span>
-              <p className="product-detail-desc">{product.description}</p>
+            {/* Pincode Delivery Checker */}
+            <div className="ecom-pincode-box">
+              <div className="ecom-pincode-box-title">
+                <MapPin size={15} />
+                <span>Check Delivery &amp; Pickup</span>
+              </div>
+              <form onSubmit={handleCheckPincode} className="ecom-pincode-inline-form">
+                <input
+                  type="text"
+                  maxLength={6}
+                  placeholder="Enter 6-digit pincode"
+                  value={pinInput}
+                  onChange={(e) => setPinInput(e.target.value)}
+                />
+                <button type="submit">Check</button>
+              </form>
+              <p className="ecom-pincode-status">{getPincodeEstimate(deliveryPincode)}</p>
             </div>
 
-            <div className="product-detail-action-wrap">
-              <button
-                onClick={() => orderProductViaWhatsapp(product)}
-                className="btn btn-whatsapp"
-                disabled={!product.inStock}
-                style={{ width: '100%', display: 'flex', gap: '0.75rem', padding: '0.95rem 1.5rem', fontSize: '1rem', borderRadius: 'var(--radius-md)' }}
-              >
-                <MessageSquare size={20} />
-                <span>{product.inStock ? 'Order this item on WhatsApp' : 'Currently Out of Stock'}</span>
-              </button>
+            <div className="product-detail-about">
+              <span className="product-detail-about-title">Product Specifications &amp; Highlights</span>
+              {specLines.length > 1 ? (
+                <ul className="ecom-spec-list">
+                  {specLines.map((line, i) => (
+                    <li key={i}>{line}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="product-detail-desc">{product.description}</p>
+              )}
             </div>
           </div>
+
+          {/* ─── Right / Amazon-Style Buy Box Column ─── */}
+          <aside className="ecom-buybox">
+            <div className="ecom-buybox-price">
+              {settings.currency || '₹'}{(Number(product.price) || 0).toLocaleString()}
+            </div>
+            <div className="ecom-buybox-stock">
+              <span className={isAvailable ? 'in' : 'out'}>
+                {isAvailable ? 'In Stock — Ready to Dispatch' : 'Currently Out of Stock'}
+              </span>
+            </div>
+
+            <div className="ecom-buybox-seller">
+              <Truck size={15} />
+              <span>
+                Sold &amp; Fulfilled by <strong>{(settings.storeName || 'SACHIN NOVELTY').trim()}</strong>, Borivali West, Mumbai
+              </span>
+            </div>
+
+            {isAvailable && (
+              <div className="ecom-buybox-qty">
+                <label>Quantity:</label>
+                <div className="ecom-qty-control">
+                  <button
+                    type="button"
+                    aria-label="Decrease quantity"
+                    onClick={() => setSelectedQty((q) => Math.max(1, q - 1))}
+                  >
+                    <Minus size={14} />
+                  </button>
+                  <input
+                    type="number"
+                    min="1"
+                    max="999"
+                    value={selectedQty}
+                    onChange={(e) => setSelectedQty(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                  />
+                  <button
+                    type="button"
+                    aria-label="Increase quantity"
+                    onClick={() => setSelectedQty((q) => Math.min(999, q + 1))}
+                  >
+                    <Plus size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="ecom-buybox-actions">
+              <button
+                type="button"
+                className="btn ecom-btn-cart ecom-buybox-btn"
+                disabled={!isAvailable}
+                onClick={() => addToCart(product, selectedQty, true)}
+              >
+                <ShoppingCart size={18} />
+                <span>
+                  {currentInCartQty > 0
+                    ? `Add ${selectedQty} More (${currentInCartQty} in Cart)`
+                    : 'Add to Cart'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="btn ecom-btn-buy ecom-buybox-btn"
+                disabled={!isAvailable}
+                onClick={() => buyNowProduct(product, selectedQty)}
+              >
+                <Zap size={18} />
+                <span>Buy Now</span>
+              </button>
+
+              <button
+                type="button"
+                className={`btn btn-secondary ecom-buybox-btn ${savedInWishlist ? 'wishlist-active' : ''}`}
+                onClick={() => toggleWishlist(product.id)}
+              >
+                <Heart size={16} fill={savedInWishlist ? 'currentColor' : 'none'} />
+                <span>{savedInWishlist ? 'Saved in Wishlist' : 'Add to Wishlist'}</span>
+              </button>
+            </div>
+
+            {settings.showQuickWhatsappOrder !== false && (
+              <button
+                type="button"
+                onClick={() => orderProductViaWhatsapp(product)}
+                className="ecom-buybox-whatsapp-link"
+                disabled={!isAvailable}
+              >
+                <MessageSquare size={15} />
+                <span>Need custom size? Ask on WhatsApp</span>
+              </button>
+            )}
+
+            <div className="ecom-buybox-policies">
+              <div>
+                <ShieldCheck size={14} />
+                <span>UPI, Bank Transfer &amp; Mumbai Store Pickup</span>
+              </div>
+              <div>
+                <RefreshCw size={14} />
+                <span>7-Day replacement for damaged/wrong item (No cash refunds)</span>
+              </div>
+            </div>
+          </aside>
         </div>
+
+        {/* ─── Related Products Strip ─── */}
+        {relatedProducts.length > 0 && (
+          <section className="ecom-related-section">
+            <h3>More in {product.category}</h3>
+            <div className="products-grid ecom-related-grid">
+              {relatedProducts.map((rel) => (
+                <ProductCard
+                  key={rel.id}
+                  product={rel}
+                  onViewDetails={(p) => {
+                    setActiveImgIndex(0);
+                    setSelectedQty(1);
+                    if (onSelectProduct) onSelectProduct(p);
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                />
+              ))}
+            </div>
+          </section>
+        )}
       </div>
 
       {/* ─── Fullscreen Amazon-Style HD Lightbox (Portaled to body for true viewport centering on mobile) ─── */}

@@ -322,8 +322,11 @@ export default function LegalAndInfoPages({ page, onBackToShop, onOpenPage }) {
             </section>
 
             <section className="legal-section">
-              <h2>2. Transparent Pricing &amp; Orders</h2>
+              <h2>2. Transparent Pricing &amp; Payment Terms (No COD)</h2>
               <p>{s.termsPricing}</p>
+              <p style={{ marginTop: '0.5rem', fontWeight: 600 }}>
+                Payment Policy: Prepaid orders only via UPI, Bank Transfer, or verified online payment links. Cash on Delivery (COD) is not available.
+              </p>
             </section>
 
             <section className="legal-section">
@@ -429,8 +432,11 @@ export default function LegalAndInfoPages({ page, onBackToShop, onOpenPage }) {
             </section>
 
             <section className="legal-section">
-              <h2>4. Payment &amp; Billing</h2>
+              <h2>4. Payment &amp; Billing (Prepaid Only • No COD)</h2>
               <p>{s.pricingPaymentNote}</p>
+              <p style={{ marginTop: '0.5rem' }}>
+                <strong>No Cash on Delivery (COD):</strong> All retail and bulk orders are fulfilled on a prepaid basis (UPI, Bank Transfer, or online payment link).
+              </p>
             </section>
           </div>
 
@@ -450,7 +456,7 @@ export default function LegalAndInfoPages({ page, onBackToShop, onOpenPage }) {
             <p className="legal-doc-sub">Questions about sizes, bulk gifting, shipping, or existing orders? Reach us directly.</p>
           </div>
 
-          <div className="contact-page-grid" style={{ gridTemplateColumns: s.showInquiryForm !== false ? undefined : '1fr' }}>
+          <div className="contact-page-grid" style={{ gridTemplateColumns: '1fr' }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
               <div className="contact-info-list">
                 <a className="contact-info-item" href={`tel:${phone}`}>
@@ -511,10 +517,6 @@ export default function LegalAndInfoPages({ page, onBackToShop, onOpenPage }) {
                 </div>
               )}
             </div>
-
-            {s.showInquiryForm !== false && (
-              <InquiryForm settings={settings} onOpenPage={onOpenPage} />
-            )}
           </div>
         </article>
       )}

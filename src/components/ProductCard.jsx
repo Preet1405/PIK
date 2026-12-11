@@ -1,16 +1,28 @@
 import { useContext, useState } from 'react';
 import { StoreContext } from '../context/storeContextValue';
-import { MessageSquare, Images } from 'lucide-react';
+import {
+  Images,
+  Heart,
+  ShoppingCart,
+  Zap,
+  Plus,
+  Minus,
+  CheckCircle2
+} from 'lucide-react';
 
 export default function ProductCard({ product, onViewDetails, priority = false }) {
-  const { settings, orderProductViaWhatsapp } = useContext(StoreContext);
+  const {
+    settings,
+    addToCart,
+    updateCartQuantity,
+    getCartQty,
+    buyNowProduct,
+    toggleWishlist,
+    isInWishlist
+  } = useContext(StoreContext);
+
   const [isHovered, setIsHovered] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
-
-  const handleOrder = (e) => {
-    e.stopPropagation();
-    orderProductViaWhatsapp(product);
-  };
 
   const allImages = Array.isArray(product.imageUrls) && product.imageUrls.length > 0
     ? product.imageUrls.filter(Boolean)
@@ -20,9 +32,28 @@ export default function ProductCard({ product, onViewDetails, priority = false }
   const secondaryImage = allImages.length > 1 ? allImages[1] : '';
   const displayImage = isHovered && secondaryImage ? secondaryImage : primaryImage;
 
+  const cartQty = getCartQty(product.id);
+  const saved = isInWishlist(product.id);
+  const isAvailable = product.inStock !== false;
+
+  const handleAdd = (e) => {
+    e.stopPropagation();
+    addToCart(product, 1, false);
+  };
+
+  const handleBuyNow = (e) => {
+    e.stopPropagation();
+    buyNowProduct(product, 1);
+  };
+
+  const handleWishlist = (e) => {
+    e.stopPropagation();
+    toggleWishlist(product.id);
+  };
+
   return (
     <div
-      className="product-card animate-fade"
+      className="product-card ecom-product-card animate-fade"
       onClick={() => onViewDetails(product)}
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
@@ -43,9 +74,19 @@ export default function ProductCard({ product, onViewDetails, priority = false }
           </div>
         )}
 
-        <span className={`product-card-badge ${!product.inStock ? 'out-of-stock' : ''}`}>
-          {product.inStock ? product.category : 'Out of Stock'}
-        </span>
+        <button
+          type="button"
+          className={`product-wishlist-btn ${saved ? 'active' : ''}`}
+          onClick={handleWishlist}
+          aria-label={saved ? 'Remove from wishlist' : 'Save to wishlist'}
+          title={saved ? 'Saved in Wishlist' : 'Save to Wishlist'}
+        >
+          <Heart size={15} fill={saved ? 'currentColor' : 'none'} />
+        </button>
+
+        {!isAvailable && (
+          <span className="product-card-badge out-of-stock">Out of Stock</span>
+        )}
 
         {allImages.length > 1 && (
           <span className="product-card-photo-count" title={`${allImages.length} photos`}>
@@ -60,20 +101,59 @@ export default function ProductCard({ product, onViewDetails, priority = false }
         <h3 className="product-card-title">{product.name}</h3>
         <p className="product-card-desc">{product.description}</p>
 
-        <div className="product-card-footer">
+        <div className="ecom-card-price-row">
           <span className="product-card-price">
-            {settings.currency}{(Number(product.price) || 0).toLocaleString()}
+            {settings.currency || '₹'}{(Number(product.price) || 0).toLocaleString()}
           </span>
-          <button
-            onClick={handleOrder}
-            className="btn btn-whatsapp"
-            style={{ width: 'auto', padding: '0.5rem 1rem', opacity: product.inStock ? 1 : 0.65 }}
-            disabled={!product.inStock}
-          >
-            <MessageSquare size={16} />
-            <span className="product-card-btn-text">
-              {product.inStock ? 'Order' : 'Out of Stock'}
+          {isAvailable ? (
+            <span className="ecom-card-stock-tag">
+              <CheckCircle2 size={12} />
+              <span>In Stock</span>
             </span>
+          ) : (
+            <span className="ecom-card-stock-tag out">Unavailable</span>
+          )}
+        </div>
+
+        <div className="ecom-card-actions">
+          {cartQty > 0 ? (
+            <div className="ecom-qty-stepper" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                aria-label="Decrease quantity"
+                onClick={() => updateCartQuantity(product.id, cartQty - 1)}
+              >
+                <Minus size={14} />
+              </button>
+              <span>{cartQty} in Cart</span>
+              <button
+                type="button"
+                aria-label="Increase quantity"
+                onClick={() => updateCartQuantity(product.id, cartQty + 1)}
+              >
+                <Plus size={14} />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleAdd}
+              className="btn ecom-btn-cart"
+              disabled={!isAvailable}
+            >
+              <ShoppingCart size={15} />
+              <span>Add to Cart</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleBuyNow}
+            className="btn ecom-btn-buy"
+            disabled={!isAvailable}
+          >
+            <Zap size={14} />
+            <span>Buy Now</span>
           </button>
         </div>
       </div>

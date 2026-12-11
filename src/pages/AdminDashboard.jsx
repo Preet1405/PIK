@@ -19,8 +19,10 @@ import {
   Wifi,
   Star,
   Search,
-  FileText
+  FileText,
+  ClipboardList
 } from 'lucide-react';
+import AdminOrdersTab from '../components/AdminOrdersTab';
 
 const ADMIN_PAGE_SIZE = 30;
 
@@ -50,7 +52,8 @@ export default function AdminDashboard() {
     base64ImageCount,
     cloudStatus,
     cloudError,
-    pendingSync
+    pendingSync,
+    adminOrders
   } = useContext(StoreContext);
 
   const [adminEmailInput, setAdminEmailInput] = useState(() => adminEmail || '');
@@ -86,6 +89,9 @@ export default function AdminDashboard() {
   );
   const [firebaseApiKeyInput, setFirebaseApiKeyInput] = useState(
     () => localStorage.getItem('pik_firebase_api_key') || DEFAULT_FIREBASE_WEB_API_KEY || ''
+  );
+  const [orderWebhookInput, setOrderWebhookInput] = useState(
+    () => localStorage.getItem('pik_order_webhook') || ''
   );
 
   // Upload full-quality image to GitHub repository
@@ -548,6 +554,13 @@ export default function AdminDashboard() {
       } else {
         localStorage.removeItem('pik_firebase_api_key');
       }
+
+      const cleanedWebhook = orderWebhookInput.trim();
+      if (cleanedWebhook) {
+        localStorage.setItem('pik_order_webhook', cleanedWebhook);
+      } else {
+        localStorage.removeItem('pik_order_webhook');
+      }
       reconnectCloud();
 
       if (newLocalPasscode.trim()) {
@@ -653,6 +666,13 @@ export default function AdminDashboard() {
     <div className="admin-layout">
       {/* Sidebar Navigation */}
       <aside className="admin-sidebar">
+        <button
+          className={`admin-tab-btn ${activeTab === 'orders' ? 'active' : ''}`}
+          onClick={() => setActiveTab('orders')}
+        >
+          <ClipboardList size={18} />
+          <span>Orders ({adminOrders.length})</span>
+        </button>
         <button
           className={`admin-tab-btn ${activeTab === 'products' ? 'active' : ''}`}
           onClick={() => { setActiveTab('products'); setProductMode('list'); }}
@@ -1325,6 +1345,9 @@ export default function AdminDashboard() {
           </div>
         )}
 
+        {/* Orders Dashboard Tab */}
+        {activeTab === 'orders' && <AdminOrdersTab />}
+
         {/* Legal & Features Tab */}
         {activeTab === 'legal' && (
           <div>
@@ -1672,6 +1695,193 @@ export default function AdminDashboard() {
                     className="form-control"
                   />
                   <p className="form-hint">Paste a link to your hosted .apk file if you wish to offer a direct APK download.</p>
+                </div>
+
+                {/* E-Commerce Cart, Auto-Shipping & Automated Email Settings */}
+                <div style={{ borderTop: '1px solid var(--border-color)', marginTop: '2rem', paddingTop: '1.5rem' }}>
+                  <h4 style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--accent-gold)', marginBottom: '1rem' }}>
+                    E-Commerce Checkout, Auto-Shipping &amp; Email Automation (Prepaid Only • No COD)
+                  </h4>
+
+                  <div className="form-two-col">
+                    <div className="form-group">
+                      <label className="form-label">Shop UPI ID (Optional)</label>
+                      <input
+                        type="text"
+                        value={settingsForm.upiId || ''}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, upiId: e.target.value })}
+                        placeholder="e.g. sachinnovelty@okicici"
+                        className="form-control"
+                      />
+                      <p className="form-hint">Displayed on Checkout &amp; WhatsApp confirmation for direct UPI payments.</p>
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Online Payment Link URL (Optional)</label>
+                      <input
+                        type="url"
+                        value={settingsForm.paymentLinkUrl || ''}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, paymentLinkUrl: e.target.value })}
+                        placeholder="https://rzp.io/l/..."
+                        className="form-control"
+                      />
+                      <p className="form-hint">Optional Razorpay / Cashfree / UPI payment page link.</p>
+                    </div>
+                  </div>
+
+                  <div className="form-two-col">
+                    <div className="form-group">
+                      <label className="form-label">Mumbai Base Charge — First 2 km ({settingsForm.currency || '₹'})</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={settingsForm.localBaseShippingFee ?? 30}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, localBaseShippingFee: Number(e.target.value) || 0 })}
+                        className="form-control"
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Mumbai Extra Charge per km ({settingsForm.currency || '₹'}/km)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        value={settingsForm.localPerKmFee ?? 3}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, localPerKmFee: Number(e.target.value) || 0 })}
+                        className="form-control"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="form-two-col">
+                    <div className="form-group">
+                      <label className="form-label">Mumbai Local Max Cap ({settingsForm.currency || '₹'}, 0 = No Cap)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={settingsForm.localMaxShippingFee ?? 150}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, localMaxShippingFee: Number(e.target.value) || 0 })}
+                        className="form-control"
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Maharashtra Shipping (Outside Mumbai, {settingsForm.currency || '₹'})</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={settingsForm.maharashtraShippingFee ?? 90}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, maharashtraShippingFee: Number(e.target.value) || 0 })}
+                        className="form-control"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="form-two-col">
+                    <div className="form-group">
+                      <label className="form-label">Rest of India Shipping ({settingsForm.currency || '₹'})</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={settingsForm.indiaShippingFee ?? 130}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, indiaShippingFee: Number(e.target.value) || 0 })}
+                        className="form-control"
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">International Shipping ({settingsForm.currency || '₹'})</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={settingsForm.internationalShippingFee ?? 1200}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, internationalShippingFee: Number(e.target.value) || 0 })}
+                        className="form-control"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label">Free Domestic Shipping Above ({settingsForm.currency || '₹'}, 0 = Off)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={settingsForm.freeShippingAbove ?? 0}
+                      onChange={(e) => setSettingsForm({ ...settingsForm, freeShippingAbove: Number(e.target.value) || 0 })}
+                      className="form-control"
+                      style={{ maxWidth: '220px' }}
+                    />
+                  </div>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1.25rem', marginBottom: '1.25rem' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.88rem', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={settingsForm.enablePickup !== false}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, enablePickup: e.target.checked })}
+                      />
+                      <span>Allow Borivali West Store Pickup (Free)</span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.88rem', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={settingsForm.showQuickWhatsappOrder !== false}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, showQuickWhatsappOrder: e.target.checked })}
+                      />
+                      <span>Show WhatsApp Custom Inquiry Button</span>
+                    </label>
+                  </div>
+
+                  {/* EmailJS Automated Order Email Credentials */}
+                  <div style={{ background: 'var(--bg-primary)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', padding: '1rem', marginTop: '0.75rem' }}>
+                    <h5 style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--accent-gold)', marginBottom: '0.35rem' }}>
+                      Automated Customer Emails (Free via EmailJS)
+                    </h5>
+                    <p className="form-hint" style={{ marginBottom: '0.85rem' }}>
+                      Connect a free <strong>emailjs.com</strong> account (200 emails/month free) so customers automatically receive an email when they place an order AND when you confirm it in Orders Dashboard.
+                    </p>
+                    <div className="form-two-col">
+                      <div className="form-group">
+                        <label className="form-label">EmailJS Service ID</label>
+                        <input
+                          type="text"
+                          value={settingsForm.emailjsServiceId || ''}
+                          onChange={(e) => setSettingsForm({ ...settingsForm, emailjsServiceId: e.target.value })}
+                          placeholder="service_xxxxxxx"
+                          className="form-control"
+                        />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label">EmailJS Template ID</label>
+                        <input
+                          type="text"
+                          value={settingsForm.emailjsTemplateId || ''}
+                          onChange={(e) => setSettingsForm({ ...settingsForm, emailjsTemplateId: e.target.value })}
+                          placeholder="template_xxxxxxx"
+                          className="form-control"
+                        />
+                      </div>
+                    </div>
+                    <div className="form-two-col">
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label className="form-label">EmailJS Public Key</label>
+                        <input
+                          type="text"
+                          value={settingsForm.emailjsPublicKey || ''}
+                          onChange={(e) => setSettingsForm({ ...settingsForm, emailjsPublicKey: e.target.value })}
+                          placeholder="Public Key from EmailJS Account"
+                          className="form-control"
+                        />
+                      </div>
+                      <div className="form-group" style={{ marginBottom: 0 }}>
+                        <label className="form-label">WhatsApp/Order Webhook URL (Optional)</label>
+                        <input
+                          type="url"
+                          value={orderWebhookInput}
+                          onChange={(e) => setOrderWebhookInput(e.target.value)}
+                          placeholder="https://hook.make.com/... (device only)"
+                          className="form-control"
+                        />
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Business & Legal Compliance Details (shown in Footer, Privacy, Grievance, Pricing) */}

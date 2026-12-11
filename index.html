@@ -17,7 +17,7 @@
     <link rel="apple-touch-icon" href="/logo.png?v=5" />
     <link rel="apple-touch-icon" sizes="180x180" href="/logo.png?v=5" />
     <link rel="manifest" href="/manifest.json?v=5" />
-    <meta name="theme-color" content="#0a0a0c" />
+    <meta name="theme-color" content="#2b1220" />
 
     <!-- OpenGraph / Social / iCloud Tab Preview (Brand Logo) -->
     <meta property="og:type" content="website" />
@@ -33,8 +33,198 @@
     <meta name="twitter:title" content="PIK BAGS AND COVERS" />
     <meta name="twitter:description" content="PIK Bags & Covers - Custom protection, travel bags, laptop sleeves, and tailored packaging." />
     <meta name="twitter:image" content="https://sachinnov.com/logo.png?v=5" />
+
+    <!-- 0ms Branded Splash Preloader Styles -->
+    <style>
+      #pik-splash-loader {
+        position: fixed;
+        inset: 0;
+        z-index: 99999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background:
+          radial-gradient(circle at 18% 22%, rgba(212, 163, 115, 0.24) 0%, transparent 52%),
+          radial-gradient(circle at 82% 78%, rgba(168, 63, 122, 0.36) 0%, transparent 54%),
+          radial-gradient(circle at 50% 50%, rgba(128, 44, 92, 0.45) 0%, transparent 65%),
+          linear-gradient(145deg, #1b0913 0%, #341325 50%, #240c1a 100%);
+        overflow: hidden;
+        transition: opacity 0.48s cubic-bezier(0.4, 0, 0.2, 1), transform 0.48s cubic-bezier(0.4, 0, 0.2, 1);
+      }
+
+      #pik-splash-loader::before {
+        content: "";
+        position: absolute;
+        inset: -40%;
+        background-image:
+          repeating-linear-gradient(
+            45deg,
+            rgba(255, 245, 235, 0.03) 0px,
+            rgba(255, 245, 235, 0.03) 1px,
+            transparent 1px,
+            transparent 26px
+          ),
+          repeating-linear-gradient(
+            -45deg,
+            rgba(255, 245, 235, 0.025) 0px,
+            rgba(255, 245, 235, 0.025) 1px,
+            transparent 1px,
+            transparent 26px
+          );
+        animation: pikSilkDrift 16s linear infinite;
+        pointer-events: none;
+      }
+
+      #pik-splash-loader.pik-splash-hide {
+        opacity: 0;
+        transform: scale(1.04);
+        pointer-events: none;
+      }
+
+      .pik-splash-core {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+        padding: 1.5rem;
+      }
+
+      .pik-splash-ring-wrap {
+        position: relative;
+        width: 132px;
+        height: 132px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 1.4rem;
+      }
+
+      .pik-splash-orbit {
+        position: absolute;
+        inset: 0;
+        border-radius: 9999px;
+        background: conic-gradient(
+          from 0deg,
+          rgba(245, 198, 138, 0) 0deg,
+          rgba(245, 198, 138, 0.95) 110deg,
+          rgba(255, 255, 255, 0.9) 150deg,
+          rgba(245, 198, 138, 0) 240deg
+        );
+        -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3.5px), #000 calc(100% - 2.5px));
+        mask: radial-gradient(farthest-side, transparent calc(100% - 3.5px), #000 calc(100% - 2.5px));
+        animation: pikOrbitSpin 1.35s linear infinite;
+      }
+
+      .pik-splash-glow {
+        position: absolute;
+        inset: 8px;
+        border-radius: 9999px;
+        background: radial-gradient(circle, rgba(245, 198, 138, 0.35), rgba(128, 44, 92, 0.1) 70%, transparent 100%);
+        filter: blur(8px);
+        animation: pikLogoPulse 2.2s ease-in-out infinite;
+      }
+
+      .pik-splash-logo-box {
+        position: relative;
+        width: 102px;
+        height: 102px;
+        border-radius: 26px;
+        background: #ffffff;
+        padding: 8px;
+        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(245, 198, 138, 0.4);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        animation: pikLogoBreath 2.2s ease-in-out infinite;
+      }
+
+      .pik-splash-logo-box img {
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        border-radius: 18px;
+      }
+
+      .pik-splash-brand {
+        font-family: Georgia, 'Playfair Display', serif;
+        font-size: 1.45rem;
+        font-weight: 700;
+        letter-spacing: 2.5px;
+        color: #fdf6ef;
+        margin: 0 0 0.25rem;
+      }
+
+      .pik-splash-sub {
+        font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+        font-size: 0.72rem;
+        letter-spacing: 2px;
+        text-transform: uppercase;
+        color: rgba(245, 198, 138, 0.9);
+        margin: 0 0 1.2rem;
+      }
+
+      .pik-splash-bar {
+        width: 150px;
+        height: 3.5px;
+        border-radius: 9999px;
+        background: rgba(255, 255, 255, 0.14);
+        overflow: hidden;
+      }
+
+      .pik-splash-bar-fill {
+        width: 48%;
+        height: 100%;
+        border-radius: 9999px;
+        background: linear-gradient(90deg, #ad8b73, #f5c68a, #ffffff);
+        animation: pikBarSlide 1.15s ease-in-out infinite;
+      }
+
+      @keyframes pikOrbitSpin {
+        to { transform: rotate(360deg); }
+      }
+
+      @keyframes pikLogoPulse {
+        0%, 100% { opacity: 0.6; transform: scale(0.95); }
+        50% { opacity: 1; transform: scale(1.08); }
+      }
+
+      @keyframes pikLogoBreath {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.03); }
+      }
+
+      @keyframes pikBarSlide {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(230%); }
+      }
+
+      @keyframes pikSilkDrift {
+        0% { transform: translate3d(0, 0, 0); }
+        100% { transform: translate3d(26px, 26px, 0); }
+      }
+    </style>
   </head>
   <body>
+    <div id="pik-splash-loader" role="status" aria-label="Loading PIK Bags and Covers">
+      <div class="pik-splash-core">
+        <div class="pik-splash-ring-wrap">
+          <div class="pik-splash-glow"></div>
+          <div class="pik-splash-orbit"></div>
+          <div class="pik-splash-logo-box">
+            <img src="/logo.jpg?v=5" alt="PIK Logo" />
+          </div>
+        </div>
+        <h2 class="pik-splash-brand">PIK BAGS &amp; COVERS</h2>
+        <p class="pik-splash-sub">SACHIN NOVELTY</p>
+        <div class="pik-splash-bar">
+          <div class="pik-splash-bar-fill"></div>
+        </div>
+      </div>
+    </div>
+
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

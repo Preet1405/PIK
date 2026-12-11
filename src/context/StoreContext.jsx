@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { StoreContext } from './storeContextValue';
 import { DEFAULT_CATEGORIES, DEFAULT_PRODUCTS, DEFAULT_SETTINGS } from './storeDefaults';
 import { getFirebaseDbUrl, getFirebaseWebApiKey, GITHUB_REPO, GITHUB_BRANCH } from '../config/cloudConfig';
+import { resolveMumbaiLocation, calculateLocalDistanceShipping, SHOP_ORIGIN } from '../utils/shippingDistance';
 
 // BroadcastChannel for instant 0ms tab-to-tab sync on the same device
 const syncChannel = typeof window !== 'undefined' && 'BroadcastChannel' in window
@@ -87,11 +88,12 @@ const safeSetStorage = (key, value) => {
   }
 };
 
-// Never persist or expose admin credentials in public settings JSON
+// Never persist or expose admin credentials/private webhooks in public settings JSON
 const stripPrivateSettings = (sets) => {
   if (!sets || typeof sets !== 'object') return {};
   const cleaned = { ...sets };
   delete cleaned.adminPasscode;
+  delete cleaned.orderWebhookUrl;
   return cleaned;
 };
 
@@ -143,10 +145,40 @@ export const StoreProvider = ({ children }) => {
   const [pendingSync, setPendingSync] = useState(false);
   const [dbUrlVersion, setDbUrlVersion] = useState(0);
 
+  // E-Commerce State: Shopping Cart, Wishlist, Orders, Delivery Pincode & Drawers
+  const [cartEntries, setCartEntries] = useState(() => {
+    const parsed = safeParseJson(localStorage.getItem('pik_cart'), []);
+    return Array.isArray(parsed) ? parsed : [];
+  });
+  const [wishlistIds, setWishlistIds] = useState(() => {
+    const parsed = safeParseJson(localStorage.getItem('pik_wishlist'), []);
+    return Array.isArray(parsed) ? parsed : [];
+  });
+  const [orders, setOrders] = useState(() => {
+    const parsed = safeParseJson(localStorage.getItem('pik_orders'), []);
+    return Array.isArray(parsed) ? parsed : [];
+  });
+  const [adminOrders, setAdminOrders] = useState(() => {
+    const parsed = safeParseJson(localStorage.getItem('pik_admin_orders'), []);
+    return Array.isArray(parsed) ? parsed : [];
+  });
+  const [ordersSyncStatus, setOrdersSyncStatus] = useState('idle');
+  const [isLoadingOrders, setIsLoadingOrders] = useState(false);
+  const [deliveryPincode, setDeliveryPincode] = useState(() => {
+    return localStorage.getItem('pik_delivery_pincode') || '';
+  });
+  const [isCartOpen, setIsCartOpen] = useState(false);
+  const [isWishlistOpen, setIsWishlistOpen] = useState(false);
+  const [isOrdersOpen, setIsOrdersOpen] = useState(false);
+  const [checkoutItems, setCheckoutItems] = useState(null);
+  const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
+
   // Refs always hold latest state to eliminate stale closures during async sync & SSE callbacks
   const productsRef = useRef(products);
   const categoriesRef = useRef(categories);
   const settingsRef = useRef(settings);
+  const ordersRef = useRef(orders);
+  const adminOrdersRef = useRef(adminOrders);
   const lastSyncVersionRef = useRef(
     localStorage.getItem('pik_products')
       ? (parseInt(localStorage.getItem('pik_synced_cloud_v') || localStorage.getItem('pik_last_local_update') || '0', 10) || 0)
@@ -171,6 +203,36 @@ export const StoreProvider = ({ children }) => {
     settingsRef.current = settings;
     safeSetStorage('pik_settings', JSON.stringify(settings));
   }, [settings]);
+
+  useEffect(() => {
+    safeSetStorage('pik_cart', JSON.stringify(cartEntries));
+  }, [cartEntries]);
+
+  useEffect(() => {
+    safeSetStorage('pik_wishlist', JSON.stringify(wishlistIds));
+  }, [wishlistIds]);
+
+  useEffect(() => {
+    ordersRef.current = orders;
+    safeSetStorage('pik_orders', JSON.stringify(orders));
+  }, [orders]);
+
+  useEffect(() => {
+    adminOrdersRef.current = adminOrders;
+    safeSetStorage('pik_admin_orders', JSON.stringify(adminOrders));
+  }, [adminOrders]);
+
+  useEffect(() => {
+    if (deliveryPincode) {
+      safeSetStorage('pik_delivery_pincode', deliveryPincode);
+    } else {
+      try {
+        localStorage.removeItem('pik_delivery_pincode');
+      } catch {
+        // Ignore
+      }
+    }
+  }, [deliveryPincode]);
 
   const applyRemoteSnapshot = useCallback((cloudData, forceApply = false) => {
     if (!isValidCloudPayload(cloudData)) return false;
@@ -1081,6 +1143,698 @@ export const StoreProvider = ({ children }) => {
     }
   };
 
+  // Derive live cart items from synced products catalog (auto-updates prices & removes deleted items)
+  const cartItems = cartEntries
+    .map((entry) => {
+      const liveProd = products.find((p) => p.id === entry.productId);
+      if (!liveProd) return null;
+      return {
+        productId: liveProd.id,
+        product: liveProd,
+        quantity: Math.max(1, Number(entry.quantity) || 1),
+        customNote: entry.customNote || ''
+      };
+    })
+    .filter(Boolean);
+
+  const cartCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
+  const cartSubtotal = cartItems.reduce(
+    (sum, item) => sum + (Number(item.product.price) || 0) * item.quantity,
+    0
+  );
+
+  const wishlistProducts = products.filter((p) => wishlistIds.includes(p.id));
+  const wishlistCount = wishlistProducts.length;
+
+  const addToCart = useCallback((product, quantity = 1, openDrawer = false) => {
+    if (!product || !product.id) return;
+    if (product.inStock === false) {
+      showToast('This product is currently out of stock.');
+      return;
+    }
+    const qtyToAdd = Math.max(1, Number(quantity) || 1);
+    setCartEntries((prev) => {
+      const idx = prev.findIndex((e) => e.productId === product.id);
+      if (idx >= 0) {
+        const next = [...prev];
+        next[idx] = { ...next[idx], quantity: Math.min(999, next[idx].quantity + qtyToAdd) };
+        return next;
+      }
+      return [...prev, { productId: product.id, quantity: qtyToAdd, customNote: '' }];
+    });
+    showToast(`Added "${product.name}" (×${qtyToAdd}) to Cart`);
+    if (openDrawer) setIsCartOpen(true);
+  }, []);
+
+  const updateCartQuantity = useCallback((productId, nextQuantity) => {
+    const qty = Number(nextQuantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setCartEntries((prev) => prev.filter((e) => e.productId !== productId));
+      return;
+    }
+    setCartEntries((prev) =>
+      prev.map((e) => (e.productId === productId ? { ...e, quantity: Math.min(999, Math.round(qty)) } : e))
+    );
+  }, []);
+
+  const removeFromCart = useCallback((productId) => {
+    setCartEntries((prev) => prev.filter((e) => e.productId !== productId));
+  }, []);
+
+  const clearCart = useCallback(() => {
+    setCartEntries([]);
+  }, []);
+
+  const getCartQty = useCallback(
+    (productId) => {
+      const found = cartEntries.find((e) => e.productId === productId);
+      return found ? found.quantity : 0;
+    },
+    [cartEntries]
+  );
+
+  const toggleWishlist = useCallback((productId) => {
+    if (!productId) return;
+    setWishlistIds((prev) => {
+      const exists = prev.includes(productId);
+      const next = exists ? prev.filter((id) => id !== productId) : [...prev, productId];
+      showToast(exists ? 'Removed from Wishlist' : 'Saved to Wishlist');
+      return next;
+    });
+  }, []);
+
+  const isInWishlist = useCallback((productId) => wishlistIds.includes(productId), [wishlistIds]);
+
+  const openCheckout = useCallback((itemsOverride = null) => {
+    setCheckoutItems(itemsOverride);
+    setIsCartOpen(false);
+    setIsWishlistOpen(false);
+    setIsCheckoutOpen(true);
+  }, []);
+
+  const closeCheckout = useCallback(() => {
+    setIsCheckoutOpen(false);
+    setCheckoutItems(null);
+  }, []);
+
+  const buyNowProduct = useCallback(
+    (product, quantity = 1) => {
+      if (!product || product.inStock === false) {
+        showToast('This product is currently out of stock.');
+        return;
+      }
+      openCheckout([
+        {
+          productId: product.id,
+          product,
+          quantity: Math.max(1, Number(quantity) || 1)
+        }
+      ]);
+    },
+    [openCheckout]
+  );
+
+  // Automatic Address-Based Shipping Zone Calculator
+  const calculateShippingDetails = useCallback((subtotalAmount, deliveryType = 'courier', customer = null) => {
+    const sets = settingsRef.current || DEFAULT_SETTINGS;
+    const currency = sets.currency || '₹';
+    if (deliveryType === 'pickup') {
+      return {
+        fee: 0,
+        zone: 'Store Pickup',
+        label: 'Free (Borivali West Pickup)',
+        ready: true
+      };
+    }
+
+    const freeAbove = Number(sets.freeShippingAbove) || 0;
+    const country = (customer?.country || 'India').trim().toLowerCase();
+    const state = (customer?.state || '').trim().toLowerCase();
+    const city = (customer?.city || '').trim().toLowerCase();
+    const pincode = (customer?.pincode || '').trim();
+    const address = (customer?.address || '').trim();
+
+    const isIntl = country && !['india', 'in', 'bharat'].includes(country);
+    if (isIntl) {
+      const intlFee = Number(sets.internationalShippingFee ?? 1200);
+      return {
+        fee: Math.max(0, intlFee),
+        zone: 'International',
+        label: `International Courier (${currency}${Math.max(0, intlFee).toLocaleString()})`,
+        ready: Boolean(address || pincode || country)
+      };
+    }
+
+    const hasAddressInput = Boolean(/^\d{6}$/.test(pincode) || (address && city));
+    if (!hasAddressInput) {
+      return {
+        fee: 0,
+        zone: 'pending',
+        label: 'Added automatically after address/pincode',
+        ready: false
+      };
+    }
+
+    if (freeAbove > 0 && subtotalAmount >= freeAbove) {
+      return {
+        fee: 0,
+        zone: 'Free Shipping Tier',
+        label: `Free Shipping (Orders ${currency}${freeAbove.toLocaleString()}+)`,
+        breakdown: 'Zero shipping charge (free threshold applied)',
+        ready: true
+      };
+    }
+
+    // Distance-based Mumbai / MMR calculation from Borivali West (400092)
+    const mumbaiLoc = resolveMumbaiLocation(customer);
+    if (mumbaiLoc) {
+      const distRes = calculateLocalDistanceShipping(mumbaiLoc.distanceKm, sets);
+      return {
+        fee: distRes.fee,
+        distanceKm: mumbaiLoc.distanceKm,
+        area: mumbaiLoc.area,
+        zone: `Mumbai Local (~${mumbaiLoc.distanceKm} km)`,
+        label: `${mumbaiLoc.area} (~${mumbaiLoc.distanceKm} km) • ${currency}${distRes.fee}`,
+        breakdown: `Actual distance charge: ~${mumbaiLoc.distanceKm} km from ${SHOP_ORIGIN.name} to ${mumbaiLoc.area} (${currency}${distRes.baseFee} base for 2 km + ${currency}${distRes.perKmFee}/km${distRes.maxCap > 0 ? `, capped at ${currency}${distRes.maxCap}` : ''} — zero extra markup)`,
+        ready: true
+      };
+    }
+
+    if (/^4[0-4]\d{4}$/.test(pincode) || state.includes('maharashtra') || state === 'mh') {
+      const mhFee = Math.max(0, Number(sets.maharashtraShippingFee ?? 90));
+      return {
+        fee: mhFee,
+        zone: 'Maharashtra',
+        label: `Maharashtra Courier (${currency}${mhFee.toLocaleString()})`,
+        breakdown: `Standard courier rate from Mumbai (${currency}${mhFee.toLocaleString()}, zero extra markup)`,
+        ready: true
+      };
+    }
+
+    const indiaFee = Math.max(0, Number(sets.indiaShippingFee ?? 130));
+    return {
+      fee: indiaFee,
+      zone: 'Rest of India',
+      label: `Pan-India Courier (${currency}${indiaFee.toLocaleString()})`,
+      breakdown: `Standard national courier rate from Mumbai (${currency}${indiaFee.toLocaleString()}, zero extra markup)`,
+      ready: true
+    };
+  }, []);
+
+  const calculateShippingFee = useCallback(
+    (subtotalAmount, deliveryType = 'courier', customer = null) => {
+      const details = calculateShippingDetails(subtotalAmount, deliveryType, customer);
+      if (!details.ready) return null;
+      return details.fee;
+    },
+    [calculateShippingDetails]
+  );
+
+  // Build formatted WhatsApp / Email text for shop-to-customer updates or customer-to-shop checkout
+  const buildOrderSummaryText = useCallback((order) => {
+    if (!order) return '';
+    const c = order.currency || '₹';
+    const itemLines = (order.items || [])
+      .map((item, i) => `${i + 1}. ${item.name} (${item.category}) × ${item.quantity} = ${c}${(Number(item.lineTotal) || 0).toLocaleString()}`)
+      .join('\n');
+    const shippingText =
+      order.deliveryType === 'pickup'
+        ? 'Self Pickup (Borivali West, Mumbai) — Free'
+        : order.shippingAmount === null || order.shippingAmount === undefined
+          ? 'Courier (calculated by address)'
+          : order.shippingAmount === 0
+            ? 'Free Delivery'
+            : `${c}${Number(order.shippingAmount).toLocaleString()} (${order.shippingZone || 'Courier'})`;
+
+    return (
+      `🛍️ *ORDER — ${(settingsRef.current.storeName || 'SACHIN NOVELTY').trim()}*\n` +
+      `*Order ID:* ${order.orderId}\n` +
+      `*Status:* ${order.status || 'Pending Confirmation'}\n\n` +
+      `*Items Ordered:*\n${itemLines}\n\n` +
+      `*Items Subtotal:* ${c}${(Number(order.subtotal) || 0).toLocaleString()}\n` +
+      `*Shipping Charge:* ${shippingText}\n` +
+      `*Grand Total:* ${c}${(Number(order.total) || 0).toLocaleString()}\n` +
+      `*Payment Method:* ${order.paymentMethod} (Prepaid Only • No COD)\n\n` +
+      `*Customer Details:*\n` +
+      `Name: ${order.customer?.fullName || ''}\n` +
+      `Phone/WhatsApp: ${order.customer?.phone || ''}\n` +
+      (order.customer?.email ? `Email: ${order.customer.email}\n` : '') +
+      (order.deliveryType === 'pickup'
+        ? `Delivery Mode: Store Pickup (Avishkar Towers, Borivali West, Mumbai)\n`
+        : `Address: ${order.customer?.address || ''}, ${order.customer?.city || ''}, ${order.customer?.state || ''} - ${order.customer?.pincode || ''}, ${order.customer?.country || 'India'}\n`) +
+      (order.trackingNumber ? `*Courier / Tracking:* ${order.courierName ? `${order.courierName} — ` : ''}${order.trackingNumber}\n` : '') +
+      (order.orderNote ? `*Order Notes:* ${order.orderNote}\n` : '') +
+      `\nThank you for shopping with ${(settingsRef.current.storeName || 'SACHIN NOVELTY').trim()}!`
+    );
+  }, []);
+
+  const buildCustomerConfirmationText = useCallback((order) => {
+    if (!order) return '';
+    const c = order.currency || '₹';
+    const itemLines = (order.items || [])
+      .map((item, i) => `${i + 1}. ${item.name} × ${item.quantity} = ${c}${(Number(item.lineTotal) || 0).toLocaleString()}`)
+      .join('\n');
+    const shippingLine =
+      order.deliveryType === 'pickup'
+        ? 'Store Pickup (Borivali West, Mumbai) — Free'
+        : `${c}${(Number(order.shippingAmount) || 0).toLocaleString()} (${order.shippingZone || 'Courier'})`;
+
+    return (
+      `✅ *ORDER ${String(order.status || 'CONFIRMED').toUpperCase()} — ${(settingsRef.current.storeName || 'SACHIN NOVELTY').trim()}*\n\n` +
+      `Hello ${order.customer?.fullName || 'Customer'},\n` +
+      `Your order *${order.orderId}* is *${order.status}*!\n\n` +
+      `*Order Items:*\n${itemLines}\n\n` +
+      `*Subtotal:* ${c}${(Number(order.subtotal) || 0).toLocaleString()}\n` +
+      `*Shipping:* ${shippingLine}\n` +
+      `*Total Amount:* ${c}${(Number(order.total) || 0).toLocaleString()}\n` +
+      (settingsRef.current.upiId ? `*Official Shop UPI ID:* ${settingsRef.current.upiId}\n` : '') +
+      (order.trackingNumber ? `*Tracking Info:* ${order.courierName ? `${order.courierName} — ` : ''}${order.trackingNumber}\n` : '') +
+      (order.adminNote ? `*Shop Note:* ${order.adminNote}\n` : '') +
+      `\nFor any assistance, reply here or call ${settingsRef.current.whatsappNumber || '9869468143'}. Thank you!`
+    );
+  }, []);
+
+  // Optional Automated Email via EmailJS (works directly from frontend with zero backend)
+  const triggerAutomatedEmail = useCallback(
+    async (order, eventType = 'placed') => {
+      const sets = settingsRef.current || {};
+      const serviceId = (sets.emailjsServiceId || '').trim();
+      const templateId = (sets.emailjsTemplateId || '').trim();
+      const publicKey = (sets.emailjsPublicKey || '').trim();
+      const customerEmail = (order?.customer?.email || '').trim();
+
+      if (!serviceId || !templateId || !publicKey) {
+        return { ok: false, reason: 'not_configured' };
+      }
+      if (!customerEmail) {
+        return { ok: false, reason: 'no_customer_email' };
+      }
+
+      const c = order.currency || '₹';
+      const itemsText = (order.items || [])
+        .map((it) => `${it.name} x ${it.quantity} = ${c}${it.lineTotal}`)
+        .join('\n');
+
+      try {
+        const res = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            service_id: serviceId,
+            template_id: templateId,
+            user_id: publicKey,
+            template_params: {
+              to_email: customerEmail,
+              to_name: order.customer?.fullName || 'Customer',
+              store_name: (sets.storeName || 'SACHIN NOVELTY').trim(),
+              order_id: order.orderId,
+              order_status: eventType === 'confirmed' ? 'Confirmed' : (order.status || 'Order Placed'),
+              items_list: itemsText,
+              subtotal: `${c}${order.subtotal}`,
+              shipping_charge: `${c}${Number(order.shippingAmount) || 0} (${order.shippingZone || 'Standard'})`,
+              total_amount: `${c}${order.total}`,
+              payment_method: order.paymentMethod,
+              delivery_address:
+                order.deliveryType === 'pickup'
+                  ? 'Self Pickup — Borivali West, Mumbai'
+                  : `${order.customer?.address}, ${order.customer?.city}, ${order.customer?.state} - ${order.customer?.pincode}`,
+              tracking_info: order.trackingNumber ? `${order.courierName || ''} ${order.trackingNumber}`.trim() : 'Will be shared upon dispatch',
+              message: buildCustomerConfirmationText(order).replace(/\*/g, '')
+            }
+          })
+        });
+        return { ok: res.ok, reason: res.ok ? 'sent' : `http_${res.status}` };
+      } catch {
+        return { ok: false, reason: 'network_error' };
+      }
+    },
+    [buildCustomerConfirmationText]
+  );
+
+  // Optional Webhook trigger (for WhatsApp Business API / Make / Zapier / Google Apps Script)
+  const triggerOrderWebhook = useCallback(async (order, eventType) => {
+    let webhookUrl;
+    try {
+      webhookUrl = (localStorage.getItem('pik_order_webhook') || '').trim();
+    } catch {
+      return { ok: false, reason: 'not_configured' };
+    }
+    if (!webhookUrl) return { ok: false, reason: 'not_configured' };
+
+    try {
+      const res = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event: eventType,
+          timestamp: new Date().toISOString(),
+          storeName: (settingsRef.current.storeName || 'SACHIN NOVELTY').trim(),
+          order
+        })
+      });
+      return { ok: res.ok, reason: res.ok ? 'sent' : `http_${res.status}` };
+    } catch {
+      return { ok: false, reason: 'network_error' };
+    }
+  }, []);
+
+  const placeOrder = useCallback(
+    async ({ items, customer, deliveryType, paymentMethod, orderNote, usedCart }) => {
+      const currency = settingsRef.current.currency || '₹';
+      const normalizedItems = items.map((item) => ({
+        productId: item.product.id,
+        name: item.product.name,
+        category: item.product.category,
+        imageUrl: item.product.imageUrl || (item.product.imageUrls && item.product.imageUrls[0]) || '',
+        unitPrice: Number(item.product.price) || 0,
+        quantity: Math.max(1, Number(item.quantity) || 1),
+        lineTotal: (Number(item.product.price) || 0) * Math.max(1, Number(item.quantity) || 1)
+      }));
+
+      const subtotal = normalizedItems.reduce((sum, i) => sum + i.lineTotal, 0);
+      const shippingDetails = calculateShippingDetails(subtotal, deliveryType, customer);
+      const shippingAmount = shippingDetails.ready ? shippingDetails.fee : 0;
+      const total = subtotal + shippingAmount;
+
+      const now = new Date();
+      const datePart = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+      const randPart = String(Math.floor(1000 + Math.random() * 9000));
+      const newOrder = {
+        orderId: `PIK-${datePart}-${randPart}`,
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        currency,
+        items: normalizedItems,
+        subtotal,
+        shippingAmount,
+        shippingZone: shippingDetails.zone,
+        shippingLabel: shippingDetails.label,
+        total,
+        deliveryType,
+        paymentMethod,
+        orderNote: (orderNote || '').trim(),
+        customer,
+        status: 'Pending',
+        trackingNumber: '',
+        courierName: '',
+        adminNote: '',
+        source: 'Storefront'
+      };
+
+      setOrders((prev) => [newOrder, ...prev].slice(0, 30));
+      setAdminOrders((prev) => [newOrder, ...prev]);
+      if (usedCart) {
+        setCartEntries([]);
+      }
+
+      // Push customer order to Firebase /orders/<orderId> if rules allow
+      const dbUrl = getFirebaseDbUrl();
+      if (dbUrl) {
+        try {
+          await fetch(`${dbUrl}/orders/${encodeURIComponent(newOrder.orderId)}.json`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(newOrder)
+          });
+        } catch {
+          // Safe fallback: local order preserved
+        }
+      }
+
+      // Fire automated customer email receipt (if EmailJS configured) + optional webhook
+      const emailRes = await triggerAutomatedEmail(newOrder, 'placed');
+      await triggerOrderWebhook(newOrder, 'order_placed');
+
+      showToast(
+        emailRes.ok
+          ? `Order ${newOrder.orderId} placed & confirmation email sent!`
+          : `Order ${newOrder.orderId} placed!`
+      );
+      return { ...newOrder, autoEmailStatus: emailRes.reason };
+    },
+    [calculateShippingDetails, triggerAutomatedEmail, triggerOrderWebhook]
+  );
+
+  // Fetch all orders from Firebase for Admin Orders Dashboard
+  const fetchAdminOrders = useCallback(async () => {
+    const dbUrl = getFirebaseDbUrl();
+    if (!dbUrl) {
+      setOrdersSyncStatus('not_configured');
+      return { ok: false, reason: 'not_configured' };
+    }
+    setIsLoadingOrders(true);
+    try {
+      const idToken = await getValidFirebaseIdToken();
+      const url = idToken
+        ? `${dbUrl}/orders.json?auth=${encodeURIComponent(idToken)}`
+        : `${dbUrl}/orders.json`;
+      const res = await fetch(url);
+      if (res.status === 401 || res.status === 403) {
+        setOrdersSyncStatus('rules_needed');
+        setIsLoadingOrders(false);
+        return { ok: false, reason: 'rules_needed' };
+      }
+      if (!res.ok) {
+        setOrdersSyncStatus('error');
+        setIsLoadingOrders(false);
+        return { ok: false, reason: `http_${res.status}` };
+      }
+      const data = await res.json();
+      setOrdersSyncStatus('connected');
+
+      if (data && typeof data === 'object') {
+        const remoteList = Object.values(data).filter((o) => o && o.orderId);
+        setAdminOrders((prev) => {
+          const map = new Map();
+          prev.forEach((o) => {
+            if (o && o.orderId) map.set(o.orderId, o);
+          });
+          remoteList.forEach((o) => {
+            const existing = map.get(o.orderId);
+            if (!existing || new Date(o.updatedAt || o.createdAt) >= new Date(existing.updatedAt || existing.createdAt)) {
+              map.set(o.orderId, o);
+            }
+          });
+          return Array.from(map.values()).sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+        });
+      }
+      setIsLoadingOrders(false);
+      return { ok: true };
+    } catch {
+      setOrdersSyncStatus('error');
+      setIsLoadingOrders(false);
+      return { ok: false, reason: 'network_error' };
+    }
+  }, [getValidFirebaseIdToken]);
+
+  const refreshCustomerOrdersStatus = useCallback(async () => {
+    const dbUrl = getFirebaseDbUrl();
+    const currentOrders = ordersRef.current || [];
+    if (!dbUrl || currentOrders.length === 0) return;
+    try {
+      const updated = await Promise.all(
+        currentOrders.slice(0, 10).map(async (ord) => {
+          try {
+            const res = await fetch(`${dbUrl}/orders/${encodeURIComponent(ord.orderId)}.json`);
+            if (!res.ok) return ord;
+            const remote = await res.json();
+            return remote && remote.orderId ? remote : ord;
+          } catch {
+            return ord;
+          }
+        })
+      );
+      setOrders((prev) => {
+        const rest = prev.slice(10);
+        return [...updated, ...rest];
+      });
+    } catch {
+      // Ignore silent refresh error
+    }
+  }, []);
+
+  const getCustomerWhatsappUrl = useCallback(
+    (order) => {
+      const digits = (order?.customer?.phone || '').replace(/\D/g, '');
+      const formattedPhone = digits.length === 10 ? `91${digits}` : digits;
+      const text = buildCustomerConfirmationText(order);
+      if (!formattedPhone) return '';
+      return `https://wa.me/${formattedPhone}?text=${encodeURIComponent(text)}`;
+    },
+    [buildCustomerConfirmationText]
+  );
+
+  const openCustomerWhatsapp = useCallback(
+    (order) => {
+      const url = getCustomerWhatsappUrl(order);
+      if (!url) {
+        showToast('Customer mobile number is missing or invalid.');
+        return;
+      }
+      window.open(url, '_blank');
+    },
+    [getCustomerWhatsappUrl]
+  );
+
+  const openCustomerEmail = useCallback(
+    (order) => {
+      const email = (order?.customer?.email || '').trim();
+      if (!email) {
+        showToast('No email address was provided for this customer.');
+        return;
+      }
+      const subject = `Order ${order.orderId} ${order.status} — ${(settingsRef.current.storeName || 'SACHIN NOVELTY').trim()}`;
+      const body = buildCustomerConfirmationText(order).replace(/\*/g, '');
+      window.open(`mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`, '_blank');
+    },
+    [buildCustomerConfirmationText]
+  );
+
+  // Admin: update status/tracking and trigger automated confirmation email + webhook + WhatsApp notification
+  const updateOrderStatus = useCallback(
+    async (orderId, updates = {}, autoNotify = true) => {
+      const existingOrder = (adminOrdersRef.current || []).find((o) => o.orderId === orderId);
+      if (!existingOrder) return { ok: false };
+
+      const updatedOrder = {
+        ...existingOrder,
+        ...updates,
+        updatedAt: new Date().toISOString()
+      };
+
+      setAdminOrders((prev) =>
+        prev.map((o) => (o.orderId === orderId ? updatedOrder : o))
+      );
+      setOrders((prev) =>
+        prev.map((o) => (o.orderId === orderId ? updatedOrder : o))
+      );
+
+      const dbUrl = getFirebaseDbUrl();
+      if (dbUrl) {
+        try {
+          const idToken = await getValidFirebaseIdToken();
+          const url = idToken
+            ? `${dbUrl}/orders/${encodeURIComponent(orderId)}.json?auth=${encodeURIComponent(idToken)}`
+            : `${dbUrl}/orders/${encodeURIComponent(orderId)}.json`;
+          await fetch(url, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(updatedOrder)
+          });
+        } catch {
+          // Keep local update
+        }
+      }
+
+      let emailRes = { ok: false, reason: 'skipped' };
+      let webhookRes = { ok: false, reason: 'skipped' };
+      const whatsappUrl = getCustomerWhatsappUrl(updatedOrder);
+
+      if (autoNotify) {
+        emailRes = await triggerAutomatedEmail(
+          updatedOrder,
+          updatedOrder.status === 'Confirmed' ? 'confirmed' : 'updated'
+        );
+        webhookRes = await triggerOrderWebhook(
+          updatedOrder,
+          updatedOrder.status === 'Confirmed' ? 'order_confirmed' : 'order_updated'
+        );
+      }
+
+      return {
+        ok: true,
+        order: updatedOrder,
+        emailRes,
+        webhookRes,
+        whatsappUrl
+      };
+    },
+    [getValidFirebaseIdToken, getCustomerWhatsappUrl, triggerAutomatedEmail, triggerOrderWebhook]
+  );
+
+  const addManualOrder = useCallback(
+    async ({ customer, itemsText, subtotal, shippingAmount, paymentMethod, status, orderNote }) => {
+      const currency = settingsRef.current.currency || '₹';
+      const now = new Date();
+      const datePart = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+      const randPart = String(Math.floor(1000 + Math.random() * 9000));
+      const cleanSub = Math.max(0, Number(subtotal) || 0);
+      const cleanShip = Math.max(0, Number(shippingAmount) || 0);
+      const newOrder = {
+        orderId: `PIK-${datePart}-${randPart}`,
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        currency,
+        items: [
+          {
+            productId: 'manual',
+            name: itemsText || 'Custom Order',
+            category: 'CUSTOM',
+            unitPrice: cleanSub,
+            quantity: 1,
+            lineTotal: cleanSub
+          }
+        ],
+        subtotal: cleanSub,
+        shippingAmount: cleanShip,
+        shippingZone: 'Manual Entry',
+        total: cleanSub + cleanShip,
+        deliveryType: 'courier',
+        paymentMethod: paymentMethod || 'UPI / Bank Transfer',
+        orderNote: orderNote || '',
+        customer,
+        status: status || 'Pending',
+        trackingNumber: '',
+        courierName: '',
+        adminNote: '',
+        source: 'Admin Manual Entry'
+      };
+
+      setAdminOrders((prev) => [newOrder, ...prev]);
+
+      const dbUrl = getFirebaseDbUrl();
+      if (dbUrl) {
+        try {
+          const idToken = await getValidFirebaseIdToken();
+          const url = idToken
+            ? `${dbUrl}/orders/${encodeURIComponent(newOrder.orderId)}.json?auth=${encodeURIComponent(idToken)}`
+            : `${dbUrl}/orders/${encodeURIComponent(newOrder.orderId)}.json`;
+          await fetch(url, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(newOrder)
+          });
+        } catch {
+          // Ignore
+        }
+      }
+      showToast(`Logged order ${newOrder.orderId}`);
+      return newOrder;
+    },
+    [getValidFirebaseIdToken]
+  );
+
+  const sendOrderViaWhatsapp = useCallback(
+    (order) => {
+      const cleanNumber = (settingsRef.current.whatsappNumber || '9869468143').replace(/\D/g, '');
+      const text = buildOrderSummaryText(order);
+      window.open(`https://wa.me/${cleanNumber}?text=${encodeURIComponent(text)}`, '_blank');
+    },
+    [buildOrderSummaryText]
+  );
+
+  const sendOrderViaEmail = useCallback(
+    (order) => {
+      const email = settingsRef.current.businessEmail || 'bagscovers1978@gmail.com';
+      const subject = `Order ${order.orderId} — ${settingsRef.current.storeName || 'SACHIN NOVELTY'}`;
+      const body = buildOrderSummaryText(order).replace(/\*/g, '');
+      window.open(`mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`, '_blank');
+    },
+    [buildOrderSummaryText]
+  );
+
   return (
     <StoreContext.Provider value={{
       categories,
@@ -1094,6 +1848,49 @@ export const StoreProvider = ({ children }) => {
       cloudStatus,
       cloudError,
       pendingSync,
+      cartItems,
+      cartCount,
+      cartSubtotal,
+      wishlistIds,
+      wishlistProducts,
+      wishlistCount,
+      orders,
+      deliveryPincode,
+      setDeliveryPincode,
+      isCartOpen,
+      setIsCartOpen,
+      isWishlistOpen,
+      setIsWishlistOpen,
+      isOrdersOpen,
+      setIsOrdersOpen,
+      isCheckoutOpen,
+      checkoutItems,
+      openCheckout,
+      closeCheckout,
+      addToCart,
+      updateCartQuantity,
+      removeFromCart,
+      clearCart,
+      getCartQty,
+      toggleWishlist,
+      isInWishlist,
+      buyNowProduct,
+      calculateShippingDetails,
+      calculateShippingFee,
+      placeOrder,
+      adminOrders,
+      ordersSyncStatus,
+      isLoadingOrders,
+      fetchAdminOrders,
+      refreshCustomerOrdersStatus,
+      updateOrderStatus,
+      addManualOrder,
+      openCustomerWhatsapp,
+      openCustomerEmail,
+      getCustomerWhatsappUrl,
+      buildOrderSummaryText,
+      sendOrderViaWhatsapp,
+      sendOrderViaEmail,
       addProduct,
       updateProduct,
       deleteProduct,

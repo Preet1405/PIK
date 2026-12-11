@@ -1,8 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useContext } from 'react';
 import { StoreProvider } from './context/StoreContext';
+import { StoreContext } from './context/storeContextValue';
 import Navbar from './components/Navbar';
 import Storefront from './pages/Storefront';
 import AdminDashboard from './pages/AdminDashboard';
+import CartDrawer from './components/CartDrawer';
+import WishlistDrawer from './components/WishlistDrawer';
+import OrdersDrawer from './components/OrdersDrawer';
+import CheckoutModal from './components/CheckoutModal';
 
 const VALID_PAGES = new Set([
   'about',
@@ -20,8 +25,30 @@ const getInitialPageFromUrl = () => {
 };
 
 function AppContent() {
+  const { isInitialLoading } = useContext(StoreContext);
   const [currentView, setCurrentView] = useState('store');
   const [activePage, setActivePage] = useState(getInitialPageFromUrl);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState('All');
+
+  // Dismiss 0ms branded splash loader smoothly once store hydrates
+  useEffect(() => {
+    const splash = document.getElementById('pik-splash-loader');
+    if (!splash) return undefined;
+    if (isInitialLoading) {
+      const safetyTimer = setTimeout(() => {
+        splash.classList.add('pik-splash-hide');
+        setTimeout(() => splash.remove(), 520);
+      }, 2400);
+      return () => clearTimeout(safetyTimer);
+    }
+
+    const revealTimer = setTimeout(() => {
+      splash.classList.add('pik-splash-hide');
+      setTimeout(() => splash.remove(), 520);
+    }, 650);
+    return () => clearTimeout(revealTimer);
+  }, [isInitialLoading]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -61,10 +88,18 @@ function AppContent() {
     setActivePage(null);
     const newUrl = `${window.location.protocol}//${window.location.host}${window.location.pathname}#${sectionId}`;
     window.history.pushState({}, '', newUrl);
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
     setTimeout(() => {
       const el = document.getElementById(sectionId);
       if (el) el.scrollIntoView({ behavior: 'smooth' });
     }, 100);
+  };
+
+  const handleNavbarSearchChange = (val) => {
+    setSearchQuery(val);
+    if (val.trim() && (activePage || currentView !== 'store' || window.location.search.includes('product='))) {
+      handleOpenSection('products');
+    }
   };
 
   return (
@@ -74,6 +109,10 @@ function AppContent() {
         onNavigate={setCurrentView}
         onOpenPage={handleOpenPage}
         onOpenSection={handleOpenSection}
+        searchQuery={searchQuery}
+        onSearchChange={handleNavbarSearchChange}
+        selectedCategory={selectedCategory}
+        onSelectCategory={setSelectedCategory}
       />
       <main>
         {currentView === 'store' ? (
@@ -81,11 +120,19 @@ function AppContent() {
             activePage={activePage}
             onOpenPage={handleOpenPage}
             onClearPage={handleClearPage}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            selectedCategory={selectedCategory}
+            onSelectCategory={setSelectedCategory}
           />
         ) : (
           <AdminDashboard />
         )}
       </main>
+      <CartDrawer />
+      <WishlistDrawer />
+      <OrdersDrawer />
+      <CheckoutModal />
     </div>
   );
 }
