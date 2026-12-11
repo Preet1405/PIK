@@ -44,8 +44,10 @@ export default function AdminDashboard() {
     retryCloudSync,
     reconnectCloud,
     publishBackupToGitHub,
+    migrateBase64ImagesToGitHub,
     showToast,
     isSyncing,
+    base64ImageCount,
     cloudStatus,
     cloudError,
     pendingSync
@@ -155,7 +157,7 @@ export default function AdminDashboard() {
         const img = new Image();
         img.onload = () => {
           try {
-            const MAX_DIM = 1400;
+            const MAX_DIM = 900;
             let w = img.width;
             let h = img.height;
             if (w > MAX_DIM || h > MAX_DIM) {
@@ -175,9 +177,9 @@ export default function AdminDashboard() {
             ctx.imageSmoothingQuality = 'high';
             ctx.drawImage(img, 0, 0, w, h);
 
-            let dataUrl = canvas.toDataURL('image/jpeg', 0.86);
-            if (dataUrl.length > 550000) {
-              dataUrl = canvas.toDataURL('image/jpeg', 0.7);
+            let dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+            if (dataUrl.length > 160000) {
+              dataUrl = canvas.toDataURL('image/jpeg', 0.55);
             }
             resolve(dataUrl);
           } catch {
@@ -576,6 +578,15 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleMigratePhotos = async () => {
+    setIsSaving(true);
+    try {
+      await migrateBase64ImagesToGitHub(githubToken);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const filteredAdminProducts = products.filter((prod) => {
     const matchesCat = adminCategoryFilter === 'All' || prod.category === adminCategoryFilter;
     const q = adminSearch.trim().toLowerCase();
@@ -763,6 +774,52 @@ export default function AdminDashboard() {
           }}>
             <Wifi size={15} />
             <span>Global Real-Time Sync Active — updates push live to all visitors worldwide.</span>
+          </div>
+        )}
+
+        {base64ImageCount > 0 && (
+          <div style={{
+            marginBottom: '1.25rem',
+            padding: '0.9rem 1.15rem',
+            borderRadius: 'var(--radius-md)',
+            background: 'rgba(245, 158, 11, 0.1)',
+            border: '1px solid rgba(245, 158, 11, 0.35)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '0.85rem',
+            flexWrap: 'wrap'
+          }}>
+            <div style={{ fontSize: '0.83rem', lineHeight: 1.45, flex: '1 1 260px' }}>
+              <strong>{base64ImageCount} photo(s) are embedded inside the database</strong> (this makes loading &amp; syncing slower on phones).
+              {githubToken
+                ? ' Click the button to move them to fast GitHub CDN URLs.'
+                : ' Paste your GitHub Image Token in Settings to move them to fast CDN URLs.'}
+            </div>
+            {githubToken ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}
+                onClick={handleMigratePhotos}
+                disabled={isSaving || isSyncing}
+              >
+                <UploadCloud size={15} />
+                <span>{isSaving ? 'Moving Photos...' : 'Fix Slow Sync: Move to CDN'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ fontSize: '0.8rem', padding: '0.45rem 0.9rem' }}
+                onClick={() => {
+                  syncSettingsFormFromContext();
+                  setActiveTab('settings');
+                }}
+              >
+                Add GitHub Token
+              </button>
+            )}
           </div>
         )}
 
@@ -1042,7 +1099,9 @@ export default function AdminDashboard() {
                               {isUploadingImages ? 'Processing & uploading photos...' : 'Tap to open Gallery & pick photos'}
                             </p>
                             <p style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>
-                              Images are auto-fitted &amp; synced. Select multiple.
+                              {githubToken
+                                ? 'GitHub CDN active — uploads at full HD without slowing sync.'
+                                : 'No GitHub Token on this device — photos compressed for speed. Add token in Settings for HD.'}
                             </p>
                           </div>
                           <input

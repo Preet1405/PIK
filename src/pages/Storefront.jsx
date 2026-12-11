@@ -29,7 +29,7 @@ export default function Storefront({
   onOpenPage,
   onClearPage
 }) {
-  const { products, settings } = useContext(StoreContext);
+  const { products, settings, isInitialLoading } = useContext(StoreContext);
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedProductId, setSelectedProductId] = useState(getInitialProductIdFromUrl);
@@ -215,7 +215,12 @@ export default function Storefront({
           onSelectCategory={handleCategoryChange}
         />
 
-        {filteredProducts.length === 0 ? (
+        {isInitialLoading && products.length === 0 ? (
+          <div className="empty-state animate-fade">
+            <Sparkles className="empty-state-icon text-muted animate-pulse" size={42} style={{ margin: '0 auto 1rem auto' }} />
+            <p className="empty-state-text">Loading catalog &amp; photos...</p>
+          </div>
+        ) : filteredProducts.length === 0 ? (
           <div className="empty-state animate-scale">
             <Sparkles className="empty-state-icon text-muted" size={48} style={{ margin: '0 auto 1.25rem auto' }} />
             <p className="empty-state-text">No items match your selection.</p>
@@ -239,10 +244,11 @@ export default function Storefront({
               </span>
             </div>
             <div className="products-grid">
-              {visibleProducts.map((product) => (
+              {visibleProducts.map((product, idx) => (
                 <ProductCard
                   key={product.id}
                   product={product}
+                  priority={idx < 8}
                   onViewDetails={handleViewProduct}
                 />
               ))}

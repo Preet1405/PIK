@@ -80,8 +80,10 @@ const safeParseJson = (raw, fallback) => {
 const safeSetStorage = (key, value) => {
   try {
     localStorage.setItem(key, value);
+    return true;
   } catch (err) {
     console.warn(`[PIK Storage] Could not cache ${key} locally:`, err);
+    return false;
   }
 };
 
@@ -112,7 +114,12 @@ export const StoreProvider = ({ children }) => {
 
   const [products, setProducts] = useState(() => {
     const parsed = safeParseJson(localStorage.getItem('pik_products'), null);
-    return Array.isArray(parsed) ? parsed : DEFAULT_PRODUCTS;
+    if (Array.isArray(parsed)) return parsed;
+    return getFirebaseDbUrl() ? [] : DEFAULT_PRODUCTS;
+  });
+
+  const [isInitialLoading, setIsInitialLoading] = useState(() => {
+    return Boolean(getFirebaseDbUrl() && !localStorage.getItem('pik_products'));
   });
 
   const [settings, setSettings] = useState(() => {
@@ -141,11 +148,14 @@ export const StoreProvider = ({ children }) => {
   const categoriesRef = useRef(categories);
   const settingsRef = useRef(settings);
   const lastSyncVersionRef = useRef(
-    parseInt(localStorage.getItem('pik_synced_cloud_v') || localStorage.getItem('pik_last_local_update') || '0', 10) || 0
+    localStorage.getItem('pik_products')
+      ? (parseInt(localStorage.getItem('pik_synced_cloud_v') || localStorage.getItem('pik_last_local_update') || '0', 10) || 0)
+      : 0
   );
   const hasPendingLocalWriteRef = useRef(
     localStorage.getItem('pik_pending_sync') === 'true'
   );
+  const inFlightFetchRef = useRef(null);
 
   useEffect(() => {
     productsRef.current = products;
@@ -176,8 +186,6 @@ export const StoreProvider = ({ children }) => {
     }
 
     lastSyncVersionRef.current = cloudData.v;
-    safeSetStorage('pik_synced_cloud_v', String(cloudData.v));
-    safeSetStorage('pik_last_local_update', String(cloudData.v));
     hasPendingLocalWriteRef.current = false;
     localStorage.removeItem('pik_pending_sync');
 
@@ -186,6 +194,16 @@ export const StoreProvider = ({ children }) => {
     const cleanProds = sanitizeProducts(incomingProducts);
     productsRef.current = cleanProds;
     setProducts(cleanProds);
+
+    const cachedOk = safeSetStorage('pik_products', JSON.stringify(cleanProds));
+    if (cachedOk) {
+      safeSetStorage('pik_synced_cloud_v', String(cloudData.v));
+      safeSetStorage('pik_last_local_update', String(cloudData.v));
+    } else {
+      // Avoid stale version mismatch when large base64 payloads exceed 5MB localStorage quota
+      localStorage.removeItem('pik_products');
+      localStorage.removeItem('pik_synced_cloud_v');
+    }
 
     if (Array.isArray(cloudData.categories) && cloudData.categories.length > 0) {
       categoriesRef.current = cloudData.categories;
@@ -198,6 +216,7 @@ export const StoreProvider = ({ children }) => {
       setSettings(mergedSettings);
     }
 
+    setIsInitialLoading(false);
     setPendingSync(false);
     return true;
   }, []);
@@ -322,92 +341,125 @@ export const StoreProvider = ({ children }) => {
     }
   }, [buildPayload, broadcastLocally, getValidFirebaseIdToken]);
 
-  // Fetch latest store snapshot from Firebase RTDB (or static seed fallback if unconfigured/empty)
-  const fetchCloudData = useCallback(async (silent = false) => {
+  // Fetch latest store snapshot from Firebase RTDB (15-byte version check first to avoid redundant multi-MB downloads)
+  const fetchCloudData = useCallback(async (silent = false, forceFull = false) => {
     if (silent && typeof document !== 'undefined' && document.hidden) {
       return true;
+    }
+
+    if (inFlightFetchRef.current) {
+      return inFlightFetchRef.current;
     }
 
     const dbUrl = getFirebaseDbUrl();
     if (!silent) setIsSyncing(true);
 
-    try {
-      if (dbUrl) {
-        const res = await fetch(`${dbUrl}/store.json?t=${Date.now()}`, { cache: 'no-store' });
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        const cloudData = await res.json();
-
-        if (isValidCloudPayload(cloudData)) {
-          const canWrite = !getFirebaseWebApiKey() || Boolean(sessionStorage.getItem('pik_fb_id_token'));
-          if (hasPendingLocalWriteRef.current && lastSyncVersionRef.current > cloudData.v && !silent && canWrite) {
-            await pushStateToCloud(
-              productsRef.current,
-              categoriesRef.current,
-              settingsRef.current,
-              lastSyncVersionRef.current
-            );
-          } else {
-            applyRemoteSnapshot(cloudData, !silent);
-          }
-          setCloudStatus('connected');
-          setCloudError('');
-          return true;
-        }
-
-        // Firebase DB exists but /store.json is empty (first-time initialization)
-        if (cloudData === null) {
-          if (!silent) {
-            const seedResult = await pushStateToCloud(
-              productsRef.current,
-              categoriesRef.current,
-              settingsRef.current
-            );
-            return seedResult.ok;
-          }
-          setCloudStatus('connected');
-          setCloudError('');
-          return true;
-        }
-      } else {
-        setCloudStatus('not_configured');
-        setCloudError('');
-        // Fallback read from GitHub raw / static seed only if client has never made local edits
-        const hasLocalEdits = Boolean(localStorage.getItem('pik_last_local_update'));
-        if (!hasLocalEdits) {
-          const sources = [
-            `https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/public/data/store.json?t=${Date.now()}`,
-            `/data/store.json?t=${Date.now()}`
-          ];
-          for (const url of sources) {
+    const runFetch = (async () => {
+      try {
+        if (dbUrl) {
+          const hasCachedProducts = Boolean(localStorage.getItem('pik_products'));
+          if (!forceFull && !hasPendingLocalWriteRef.current && lastSyncVersionRef.current > 0 && hasCachedProducts) {
             try {
-              const res = await fetch(url, { cache: 'no-store' });
-              if (res.ok) {
-                const seedData = await res.json();
-                if (isValidCloudPayload(seedData)) {
-                  applyRemoteSnapshot(seedData);
-                  break;
+              const vRes = await fetch(`${dbUrl}/store/v.json?t=${Date.now()}`, { cache: 'no-store' });
+              if (vRes.ok) {
+                const remoteV = await vRes.json();
+                if (typeof remoteV === 'number' && remoteV === lastSyncVersionRef.current) {
+                  setCloudStatus('connected');
+                  setCloudError('');
+                  setIsInitialLoading(false);
+                  return true;
                 }
               }
             } catch {
-              // Try next fallback seed
+              // Fall through to full fetch
             }
           }
+
+          const res = await fetch(`${dbUrl}/store.json?t=${Date.now()}`, { cache: 'no-store' });
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          const cloudData = await res.json();
+
+          if (isValidCloudPayload(cloudData)) {
+            const canWrite = !getFirebaseWebApiKey() || Boolean(sessionStorage.getItem('pik_fb_id_token'));
+            if (hasPendingLocalWriteRef.current && lastSyncVersionRef.current > cloudData.v && !silent && canWrite) {
+              await pushStateToCloud(
+                productsRef.current,
+                categoriesRef.current,
+                settingsRef.current,
+                lastSyncVersionRef.current
+              );
+            } else {
+              applyRemoteSnapshot(cloudData, !silent || !hasCachedProducts);
+            }
+            setCloudStatus('connected');
+            setCloudError('');
+            setIsInitialLoading(false);
+            return true;
+          }
+
+          // Firebase DB exists but /store.json is empty (first-time initialization)
+          if (cloudData === null) {
+            if (!silent) {
+              const seedResult = await pushStateToCloud(
+                productsRef.current,
+                categoriesRef.current,
+                settingsRef.current
+              );
+              setIsInitialLoading(false);
+              return seedResult.ok;
+            }
+            setCloudStatus('connected');
+            setCloudError('');
+            setIsInitialLoading(false);
+            return true;
+          }
+        } else {
+          setCloudStatus('not_configured');
+          setCloudError('');
+          const hasLocalEdits = Boolean(localStorage.getItem('pik_last_local_update'));
+          if (!hasLocalEdits) {
+            const sources = [
+              `https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/public/data/store.json?t=${Date.now()}`,
+              `/data/store.json?t=${Date.now()}`
+            ];
+            for (const url of sources) {
+              try {
+                const res = await fetch(url, { cache: 'no-store' });
+                if (res.ok) {
+                  const seedData = await res.json();
+                  if (isValidCloudPayload(seedData)) {
+                    applyRemoteSnapshot(seedData);
+                    break;
+                  }
+                }
+              } catch {
+                // Try next fallback seed
+              }
+            }
+          }
+          setIsInitialLoading(false);
+          return true;
         }
+        setIsInitialLoading(false);
         return true;
+      } catch (err) {
+        setCloudStatus('error');
+        setCloudError(err?.message || 'Unable to reach cloud database.');
+        setIsInitialLoading(false);
+        return false;
+      } finally {
+        if (!silent) setIsSyncing(false);
+        inFlightFetchRef.current = null;
       }
-      return true;
-    } catch (err) {
-      setCloudStatus('error');
-      setCloudError(err?.message || 'Unable to reach cloud database.');
-      return false;
-    } finally {
-      if (!silent) setIsSyncing(false);
-    }
+    })();
+
+    inFlightFetchRef.current = runFetch;
+    return runFetch;
   }, [applyRemoteSnapshot, pushStateToCloud]);
 
-  // Real-time subscription via Firebase SSE (EventSource) + focus/online/tab sync
+  // Real-time subscription via lightweight 15-byte Firebase SSE (/store/v.json) + focus/online sync
   useEffect(() => {
     let isCancelled = false;
     let eventSource = null;
@@ -431,28 +483,24 @@ export const StoreProvider = ({ children }) => {
       }
 
       try {
-        eventSource = new EventSource(`${dbUrl}/store.json`);
+        // Subscribe only to the 15-byte version number so initial load never downloads store.json twice
+        eventSource = new EventSource(`${dbUrl}/store/v.json`);
 
-        const handleSsePayload = (event) => {
+        const handleSseVersion = (event) => {
           if (isCancelled || !event?.data) return;
           try {
             const parsed = JSON.parse(event.data);
-            if (!parsed || parsed.data === undefined) return;
-            if (parsed.path === '/' && isValidCloudPayload(parsed.data)) {
-              applyRemoteSnapshot(parsed.data);
-              setCloudStatus('connected');
-              setCloudError('');
-            } else {
-              // Partial update on a nested path — pull full consistent snapshot
-              fetchCloudData(true);
+            const remoteV = typeof parsed?.data === 'number' ? parsed.data : null;
+            if (remoteV !== null && remoteV !== lastSyncVersionRef.current) {
+              fetchCloudData(true, true);
             }
           } catch {
             // Ignore malformed keep-alive frames
           }
         };
 
-        eventSource.addEventListener('put', handleSsePayload);
-        eventSource.addEventListener('patch', handleSsePayload);
+        eventSource.addEventListener('put', handleSseVersion);
+        eventSource.addEventListener('patch', handleSseVersion);
         eventSource.addEventListener('open', () => {
           if (!isCancelled) {
             setCloudStatus('connected');
@@ -926,6 +974,86 @@ export const StoreProvider = ({ children }) => {
     }
   };
 
+  // Migrate heavy base64 photos from Firebase JSON to fast GitHub CDN URLs
+  const migrateBase64ImagesToGitHub = useCallback(async (token) => {
+    if (!token) {
+      showToast('Enter your GitHub Image Token in Settings first.');
+      return { ok: false, migrated: 0 };
+    }
+
+    let migratedCount = 0;
+    const updatedProducts = [];
+
+    for (const prod of productsRef.current) {
+      const rawUrls = Array.isArray(prod.imageUrls) && prod.imageUrls.length > 0
+        ? prod.imageUrls
+        : (prod.imageUrl ? [prod.imageUrl] : []);
+
+      const nextUrls = [];
+      for (const url of rawUrls) {
+        if (typeof url === 'string' && url.startsWith('data:image/') && url.includes(',')) {
+          const mimeMatch = url.match(/^data:image\/([a-zA-Z0-9+]+);base64,/);
+          const ext = mimeMatch ? mimeMatch[1].replace('jpeg', 'jpg') : 'jpg';
+          const base64Content = url.split(',')[1];
+          const uniqueSuffix = Math.random().toString(36).slice(2, 7);
+          const filename = `img_${Date.now()}_${uniqueSuffix}.${ext}`;
+
+          try {
+            const res = await fetch(
+              `https://api.github.com/repos/${GITHUB_REPO}/contents/public/images/${filename}`,
+              {
+                method: 'PUT',
+                headers: {
+                  Authorization: `token ${token}`,
+                  'Content-Type': 'application/json',
+                  Accept: 'application/vnd.github.v3+json'
+                },
+                body: JSON.stringify({
+                  message: `Optimize product photo: ${filename}`,
+                  content: base64Content,
+                  branch: GITHUB_BRANCH
+                })
+              }
+            );
+            if (res.ok) {
+              nextUrls.push(`https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/public/images/${filename}`);
+              migratedCount += 1;
+              continue;
+            }
+          } catch {
+            // Keep original if upload fails
+          }
+        }
+        nextUrls.push(url);
+      }
+
+      updatedProducts.push({
+        ...prod,
+        imageUrl: nextUrls[0] || '',
+        imageUrls: nextUrls
+      });
+    }
+
+    if (migratedCount > 0) {
+      productsRef.current = updatedProducts;
+      setProducts(updatedProducts);
+      safeSetStorage('pik_products', JSON.stringify(updatedProducts));
+      const syncRes = await pushStateToCloud(updatedProducts, categoriesRef.current, settingsRef.current);
+      if (syncRes.ok) {
+        showToast(`✓ Moved ${migratedCount} photos to fast CDN! Sync is now instant.`);
+      }
+      return { ok: syncRes.ok, migrated: migratedCount };
+    }
+
+    showToast('All product photos are already optimized!');
+    return { ok: true, migrated: 0 };
+  }, [pushStateToCloud]);
+
+  const base64ImageCount = products.reduce((count, prod) => {
+    const urls = Array.isArray(prod.imageUrls) ? prod.imageUrls : (prod.imageUrl ? [prod.imageUrl] : []);
+    return count + urls.filter((u) => typeof u === 'string' && u.startsWith('data:image/')).length;
+  }, 0);
+
   // WhatsApp order helper
   const orderProductViaWhatsapp = async (product) => {
     let copied = false;
@@ -961,6 +1089,8 @@ export const StoreProvider = ({ children }) => {
       isAdminLoggedIn,
       adminEmail,
       isSyncing,
+      isInitialLoading,
+      base64ImageCount,
       cloudStatus,
       cloudError,
       pendingSync,
@@ -979,6 +1109,7 @@ export const StoreProvider = ({ children }) => {
       retryCloudSync,
       reconnectCloud,
       publishBackupToGitHub,
+      migrateBase64ImagesToGitHub,
       showToast
     }}>
       {children}

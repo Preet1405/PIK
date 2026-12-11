@@ -2,9 +2,10 @@ import { useContext, useState } from 'react';
 import { StoreContext } from '../context/storeContextValue';
 import { MessageSquare, Images } from 'lucide-react';
 
-export default function ProductCard({ product, onViewDetails }) {
+export default function ProductCard({ product, onViewDetails, priority = false }) {
   const { settings, orderProductViaWhatsapp } = useContext(StoreContext);
   const [isHovered, setIsHovered] = useState(false);
+  const [imgFailed, setImgFailed] = useState(false);
 
   const handleOrder = (e) => {
     e.stopPropagation();
@@ -27,12 +28,14 @@ export default function ProductCard({ product, onViewDetails }) {
       onMouseLeave={() => setIsHovered(false)}
     >
       <div className="product-card-image-wrap amazon-card-stage">
-        {displayImage ? (
+        {displayImage && !imgFailed ? (
           <img
             src={displayImage}
             alt={product.name}
             className="product-card-img"
-            loading="lazy"
+            loading={priority ? 'eager' : 'lazy'}
+            decoding="async"
+            onError={() => setImgFailed(true)}
           />
         ) : (
           <div style={{ width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'var(--bg-tertiary)', color: 'var(--text-tertiary)', fontSize: '0.85rem' }}>
