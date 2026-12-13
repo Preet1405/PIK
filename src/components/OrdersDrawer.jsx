@@ -1,6 +1,6 @@
-import { useContext, useEffect } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { StoreContext } from '../context/storeContextValue';
-import { X, Package, MessageSquare, ShoppingCart, MapPin, RefreshCw } from 'lucide-react';
+import { X, Package, MessageSquare, ShoppingCart, MapPin, RefreshCw, Search, User } from 'lucide-react';
 
 export default function OrdersDrawer() {
   const {
@@ -8,10 +8,19 @@ export default function OrdersDrawer() {
     setIsOrdersOpen,
     orders,
     products,
+    customerUser,
+    setIsCustomerModalOpen,
     addToCart,
     sendOrderViaWhatsapp,
-    refreshCustomerOrdersStatus
+    refreshCustomerOrdersStatus,
+    lookupOrderByIdAndPhone,
+    showToast
   } = useContext(StoreContext);
+
+  const [lookupId, setLookupId] = useState('');
+  const [lookupPhone, setLookupPhone] = useState('');
+  const [lookupError, setLookupError] = useState('');
+  const [isLookingUp, setIsLookingUp] = useState(false);
 
   useEffect(() => {
     if (isOrdersOpen) {
@@ -20,6 +29,24 @@ export default function OrdersDrawer() {
   }, [isOrdersOpen, refreshCustomerOrdersStatus]);
 
   if (!isOrdersOpen) return null;
+
+  const handleLookupSubmit = async (e) => {
+    e.preventDefault();
+    setIsLookingUp(true);
+    setLookupError('');
+    try {
+      const res = await lookupOrderByIdAndPhone(lookupId, lookupPhone);
+      if (res.ok) {
+        setLookupId('');
+        setLookupPhone('');
+        showToast(`✓ Loaded order ${res.order.orderId}`);
+      } else {
+        setLookupError(res.error || 'Order not found.');
+      }
+    } finally {
+      setIsLookingUp(false);
+    }
+  };
 
   const handleReorder = (order) => {
     let added = 0;
@@ -67,11 +94,56 @@ export default function OrdersDrawer() {
         </div>
 
         <div className="ecom-drawer-body">
+          {/* Track Any Order by Order ID + Phone (Works Across Devices & Guest Orders) */}
+          <form onSubmit={handleLookupSubmit} className="ecom-lookup-box">
+            <div className="ecom-lookup-head">
+              <Search size={14} />
+              <span>Track Order by ID &amp; Mobile</span>
+            </div>
+            <div className="ecom-lookup-inputs">
+              <input
+                type="text"
+                className="form-control"
+                placeholder="Order ID (e.g. PIK-20261213-1234)"
+                value={lookupId}
+                onChange={(e) => setLookupId(e.target.value)}
+              />
+              <input
+                type="tel"
+                className="form-control"
+                placeholder="Mobile Number"
+                value={lookupPhone}
+                onChange={(e) => setLookupPhone(e.target.value)}
+              />
+            </div>
+            {lookupError && <p className="ecom-lookup-error">{lookupError}</p>}
+            <button type="submit" className="btn btn-secondary" style={{ width: '100%', padding: '0.45rem 0.75rem', fontSize: '0.8rem' }} disabled={isLookingUp}>
+              {isLookingUp ? 'Checking...' : 'Find & Track Order'}
+            </button>
+          </form>
+
+          {!customerUser && (
+            <div className="ecom-account-nudge">
+              <span>Want your orders synced automatically across devices?</span>
+              <button
+                type="button"
+                className="inline-link-btn"
+                onClick={() => {
+                  setIsOrdersOpen(false);
+                  setIsCustomerModalOpen(true);
+                }}
+              >
+                <User size={13} style={{ verticalAlign: 'middle', marginRight: '3px' }} />
+                Sign In / Create Account
+              </button>
+            </div>
+          )}
+
           {orders.length === 0 ? (
             <div className="ecom-drawer-empty">
               <Package size={44} />
-              <h4>No orders placed yet</h4>
-              <p>Orders placed on this device appear here with their live Order ID &amp; status.</p>
+              <h4>No orders on this device yet</h4>
+              <p>Place an order or use &quot;Track Order by ID &amp; Mobile&quot; above to view live order updates.</p>
               <button
                 type="button"
                 className="btn btn-primary"

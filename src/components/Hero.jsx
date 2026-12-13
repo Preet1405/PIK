@@ -1,5 +1,7 @@
 import { useState, useContext, useEffect, useMemo } from 'react';
 import { StoreContext } from '../context/storeContextValue';
+import { getSafeHttpUrl } from '../config/cloudConfig';
+import { DEFAULT_SETTINGS } from '../context/storeDefaults';
 import {
   ArrowRight,
   Smartphone,
@@ -63,8 +65,9 @@ export default function Hero({ onOpenCatalog, onViewProduct }) {
 
   const handleAppClick = (e) => {
     e.preventDefault();
-    if (settings?.apkUrl) {
-      window.open(settings.apkUrl, '_blank');
+    const safeApkUrl = getSafeHttpUrl(settings?.apkUrl);
+    if (safeApkUrl) {
+      window.open(safeApkUrl, '_blank', 'noopener,noreferrer');
     } else {
       setIsInstallModalOpen(true);
     }
@@ -79,12 +82,16 @@ export default function Hero({ onOpenCatalog, onViewProduct }) {
       <section id="home" className="ecom-hero-section animate-fade">
         <div className="ecom-hero-banner ecom-hero-showcase-banner">
           <div className="ecom-hero-content">
-            <h1 className="ecom-hero-title">{(settings.storeName || 'SACHIN NOVELTY').trim()}</h1>
-            <p className="ecom-hero-subtitle">Premium Saree Covers, Jewelry Pouches &amp; Puja Bags</p>
+            <h1 className="ecom-hero-title">{((settings.heroTitle || settings.storeName || 'SACHIN NOVELTY') + '').trim()}</h1>
+            <p className="ecom-hero-subtitle">
+              {(settings.heroSubtitle || DEFAULT_SETTINGS.heroSubtitle).trim()}
+            </p>
             <p className="ecom-hero-desc">
-              {settings.description && settings.description.trim() !== '🙏'
-                ? settings.description
-                : 'Add multiple bags & covers to your cart, check distance-based shipping, and order online with transparent shop pricing.'}
+              {settings.heroDescription && settings.heroDescription.trim()
+                ? settings.heroDescription
+                : settings.description && settings.description.trim() !== '🙏'
+                  ? settings.description
+                  : DEFAULT_SETTINGS.heroDescription}
             </p>
 
             <div className="ecom-hero-actions">
@@ -94,13 +101,13 @@ export default function Hero({ onOpenCatalog, onViewProduct }) {
                 onClick={() => onOpenCatalog && onOpenCatalog()}
               >
                 <ShoppingBag size={16} />
-                <span>Shop All Products</span>
+                <span>{(settings.heroCtaText || DEFAULT_SETTINGS.heroCtaText).trim()}</span>
                 <ArrowRight size={16} />
               </button>
               {settings.showInstallAppBtn !== false && (
                 <button type="button" onClick={handleAppClick} className="btn btn-secondary ecom-hero-app-btn">
                   <Smartphone size={16} />
-                  <span>Install App</span>
+                  <span>{(settings.heroAppBtnText || DEFAULT_SETTINGS.heroAppBtnText).trim()}</span>
                 </button>
               )}
             </div>

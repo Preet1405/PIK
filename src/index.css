@@ -5456,3 +5456,107 @@ select option {
     height: 185px;
   }
 }
+
+/* ==========================================================================
+   CUSTOMER ORDER TRACKING LOOKUP & OPTIONAL ACCOUNT MODAL
+   ========================================================================== */
+
+.ecom-lookup-box {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-gold);
+  border-radius: var(--radius-md);
+  padding: 0.85rem;
+  margin-bottom: 0.9rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.ecom-lookup-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--accent-gold);
+}
+
+.ecom-lookup-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+}
+
+.ecom-lookup-inputs .form-control {
+  padding: 0.45rem 0.65rem;
+  font-size: 0.82rem;
+}
+
+.ecom-lookup-error {
+  font-size: 0.78rem;
+  color: #fca5a5;
+}
+
+.ecom-account-nudge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  background: rgba(245, 198, 138, 0.08);
+  border: 1px dashed var(--border-gold);
+  border-radius: var(--radius-md);
+  padding: 0.6rem 0.85rem;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  margin-bottom: 0.9rem;
+}
+
+.ecom-guest-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 0.6rem 0.85rem;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  margin-bottom: 0.9rem;
+}
+
+.ecom-auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  background: var(--bg-secondary);
+  padding: 0.3rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+}
+
+.ecom-auth-tabs button {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  padding: 0.5rem;
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+
+.ecom-auth-tabs button.active {
+  background: var(--accent-gold);
+  color: #210b17;
+  font-weight: 700;
+}
+
+@media (max-width: 640px) {
+  .ecom-lookup-inputs {
+    grid-template-columns: 1fr;
+  }
+}

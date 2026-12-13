@@ -34,6 +34,11 @@ export const DEFAULT_SETTINGS = {
   currency: '₹',
   tagline: '🙏',
   description: '🙏',
+  heroTitle: '',
+  heroSubtitle: 'Premium Saree Covers, Jewelry Pouches & Puja Bags',
+  heroDescription: 'Add multiple bags & covers to your cart, check distance-based shipping, and order online with transparent shop pricing.',
+  heroCtaText: 'Shop All Products',
+  heroAppBtnText: 'Install App',
   heroImage: '/logo.png',
   apkUrl: '',
   businessAddress: 'Avishkar Towers, Borivali West, Mumbai, Maharashtra 400092, India',
@@ -56,14 +61,14 @@ export const DEFAULT_SETTINGS = {
   pricingPaymentNote: 'Prepaid orders only (UPI, GPay/PhonePe, Bank Transfer, or verified online payment links). Cash on Delivery (COD) is not available.',
 
   // Editable Privacy Policy copy
-  privacyIntro: 'We follow the Digital Personal Data Protection (DPDP) Act, 2023. We do not require account sign-ups to browse our catalog, and we never ask for unnecessary sensitive information. When you contact us or place an order via WhatsApp, we only collect information strictly necessary to respond and deliver your order.',
-  privacyThirdPartyNote: 'We do not run ad-tracking pixels (no Meta Pixel or third-party ad networks) and never sell or rent your personal data.',
-  privacyCookiesNote: 'We do not use advertising or cross-site tracking cookies. Our site uses only essential browser storage (localStorage) strictly to keep the catalog fast and responsive on your device.',
-  privacyRightsNote: 'You may request access to, correction of, or deletion of your inquiry/order contact details, or withdraw consent at any time by emailing our support or Grievance Officer.',
+  privacyIntro: 'We follow the Digital Personal Data Protection (DPDP) Act, 2023. You can browse our catalog and shop as a Guest without creating an account. When you place an online order, submit an inquiry, or create an optional customer account, we collect only details strictly necessary to verify prepaid payments, calculate delivery charges, ship your order, and provide order tracking.',
+  privacyThirdPartyNote: 'We do not run ad-tracking pixels (no Meta Pixel or third-party ad networks) and never sell or rent your personal data. Promotional messages are sent only if you separately opt in, and you may withdraw consent anytime.',
+  privacyCookiesNote: 'We do not use advertising or cross-site tracking cookies. Our site uses essential browser storage (localStorage and sessionStorage) strictly to keep your shopping cart, wishlist, delivery pincode estimate, local order IDs, and optional signed-in customer session.',
+  privacyRightsNote: 'You may update your saved delivery details in your optional Customer Account, or request access to, correction of, or deletion of your inquiry/order records (or withdraw promotional consent) at any time by emailing our Grievance Officer.',
 
   // Editable Terms & Conditions copy
-  termsAcceptance: 'By accessing sachinnov.com or placing an order with us, you agree to these Terms & Conditions and our Privacy Policy.',
-  termsPricing: 'All listed product prices are shown clearly with zero hidden charges. Any applicable GST or shipping charges are confirmed upfront before payment. Orders are confirmed via WhatsApp or direct invoice.',
+  termsAcceptance: 'By accessing sachinnov.com, creating an optional customer account, or placing an order as a guest or signed-in customer, you agree to these Terms & Conditions and our Privacy Policy.',
+  termsPricing: 'All listed product prices are shown clearly with zero hidden charges. Shipping charges are automatically calculated at checkout by delivery distance (Mumbai local courier from Borivali West 400092) or regional/international zones (Store Pickup is free). Orders are prepaid only (UPI, Bank Transfer, or verified payment links); Cash on Delivery (COD) is not available.',
   termsProducts: 'We display actual product photos and accurate descriptions. Slight colour variations may occur due to screen calibration or lighting.',
   termsNoRefund: 'All confirmed orders are final. We do not offer monetary or cash refunds once an order is confirmed. If an item arrives damaged or incorrect, contact us within 7 days of delivery with an unboxing photo/video for replacement assistance.',
   termsLaw: 'These terms are governed by the laws of India, including the Consumer Protection Act, 2019 and Information Technology Act, 2000. Any disputes shall be subject to the exclusive jurisdiction of courts in Mumbai, Maharashtra.',

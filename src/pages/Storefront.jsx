@@ -167,11 +167,11 @@ export default function Storefront({
   const handleContactAction = (type) => {
     const email = settings.businessEmail || 'bagscovers1978@gmail.com';
     if (type === 'email') {
-      window.open(`mailto:${email}`, '_blank');
+      window.open(`mailto:${email}`, '_blank', 'noopener,noreferrer');
     } else if (type === 'call') {
-      window.open(`tel:${settings.whatsappNumber || '9869468143'}`, '_blank');
+      window.open(`tel:${settings.whatsappNumber || '9869468143'}`, '_blank', 'noopener,noreferrer');
     } else if (type === 'map') {
-      window.open('https://maps.app.goo.gl/5MZBfiAMHytTAoQM8?g_st=ic', '_blank');
+      window.open('https://maps.app.goo.gl/5MZBfiAMHytTAoQM8?g_st=ic', '_blank', 'noopener,noreferrer');
     }
   };
 

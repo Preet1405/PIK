@@ -1,5 +1,6 @@
 import { useContext, useEffect, useState } from 'react';
 import { StoreContext } from '../context/storeContextValue';
+import { buildFirebaseRulesJson } from '../config/cloudConfig';
 import {
   ClipboardList,
   RefreshCw,
@@ -13,8 +14,18 @@ import {
   Copy,
   AlertTriangle,
   MapPin,
-  Phone
+  Phone,
+  Download
 } from 'lucide-react';
+
+// Safely escape CSV cells and neutralize Excel formula prefixes (=, +, -, @)
+function escapeCsvCell(value) {
+  let str = value === null || value === undefined ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
 
 const ORDER_STATUSES = [
   'Pending',
@@ -99,7 +110,7 @@ export default function AdminOrdersTab() {
     };
     const waUrl = getCustomerWhatsappUrl(nextOrderPreview);
     if (waUrl) {
-      window.open(waUrl, '_blank');
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
     }
 
     setDraftField(order, 'status', 'Confirmed');
@@ -129,7 +140,7 @@ export default function AdminOrdersTab() {
     const draft = getDraft(order);
     if (sendNotify) {
       const waUrl = getCustomerWhatsappUrl({ ...order, ...draft });
-      if (waUrl) window.open(waUrl, '_blank');
+      if (waUrl) window.open(waUrl, '_blank', 'noopener,noreferrer');
     }
     const res = await updateOrderStatus(order.orderId, draft, sendNotify);
     if (res.emailRes?.ok) {
@@ -203,11 +214,98 @@ export default function AdminOrdersTab() {
     settings.emailjsServiceId && settings.emailjsTemplateId && settings.emailjsPublicKey
   );
 
+  const handleExportOrdersCsv = () => {
+    if (filteredOrders.length === 0) {
+      showToast('No orders to export.');
+      return;
+    }
+
+    const headers = [
+      'Order ID',
+      'Date',
+      'Status',
+      'Customer Type',
+      'Promo Opt-In',
+      'Customer Name',
+      'Phone / WhatsApp',
+      'Email',
+      'Delivery Mode',
+      'Address',
+      'City',
+      'State',
+      'Pincode',
+      'Country',
+      'Items',
+      'Subtotal',
+      'Shipping Zone',
+      'Shipping Charge',
+      'Grand Total',
+      'Payment Method',
+      'Courier',
+      'Tracking Number',
+      'Order Notes'
+    ];
+
+    const rows = filteredOrders.map((o) => {
+      const itemsSummary = (o.items || [])
+        .map((it) => `${it.name} x ${it.quantity} (${o.currency || currency}${it.lineTotal})`)
+        .join(' | ');
+      return [
+        o.orderId,
+        new Date(o.createdAt).toLocaleString('en-IN'),
+        o.status || 'Pending',
+        o.customerType || o.source || 'Guest',
+        o.promoOptIn ? 'Yes' : 'No',
+        o.customer?.fullName || '',
+        o.customer?.phone || '',
+        o.customer?.email || '',
+        o.deliveryType === 'pickup' ? 'Store Pickup' : 'Courier Delivery',
+        o.customer?.address || '',
+        o.customer?.city || '',
+        o.customer?.state || '',
+        o.customer?.pincode || '',
+        o.customer?.country || 'India',
+        itemsSummary,
+        o.subtotal ?? 0,
+        o.shippingZone || '',
+        o.shippingAmount ?? 0,
+        o.total ?? 0,
+        o.paymentMethod || '',
+        o.courierName || '',
+        o.trackingNumber || '',
+        o.orderNote || ''
+      ]
+        .map(escapeCsvCell)
+        .join(',');
+    });
+
+    const csvContent = `\uFEFF${headers.map(escapeCsvCell).join(',')}\n${rows.join('\n')}`;
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `pik-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showToast(`✓ Exported ${filteredOrders.length} orders to CSV!`);
+  };
+
   return (
     <div className="admin-orders-wrap">
       <div className="admin-tab-title">
         <span>Orders Tracking Dashboard</span>
         <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={handleExportOrdersCsv}
+            disabled={filteredOrders.length === 0}
+          >
+            <Download size={15} />
+            <span>Export Orders CSV</span>
+          </button>
           <button
             type="button"
             className="btn btn-secondary"
@@ -256,23 +354,25 @@ export default function AdminOrdersTab() {
             <div>
               <strong>Enable Cross-Device Order Sync in Firebase Rules (1-Time Step)</strong>
               <p style={{ fontSize: '0.82rem', marginTop: '0.25rem', color: 'var(--text-secondary)' }}>
-                Currently only local device orders appear here because Firebase Rules don&apos;t include the <code>&quot;orders&quot;</code> node yet. To receive customer orders from every phone worldwide, add <code>&quot;orders&quot;</code> in Firebase Console → Realtime Database → Rules:
+                Currently only local device orders appear here because Firebase Rules don&apos;t match your Admin UID or don&apos;t include the <code>&quot;orders&quot;</code> node yet. Copy these exact rules into Firebase Console → Realtime Database → Rules:
               </p>
-              <pre className="admin-rules-code">{`{
-  "rules": {
-    "store": {
-      ".read": true,
-      ".write": "auth != null && auth.uid == 'Atdv5lqJKgYHGsPsGQORElIeeTS2'"
-    },
-    "orders": {
-      ".read": "auth != null && auth.uid == 'Atdv5lqJKgYHGsPsGQORElIeeTS2'",
-      "$orderId": {
-        ".read": true,
-        ".write": "!data.exists() || (auth != null && auth.uid == 'Atdv5lqJKgYHGsPsGQORElIeeTS2')"
-      }
-    }
-  }
-}`}</pre>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ marginTop: '0.5rem', marginBottom: '0.5rem', display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
+                onClick={async () => {
+                  const rulesText = buildFirebaseRulesJson(sessionStorage.getItem('pik_fb_uid') || '');
+                  try {
+                    await navigator.clipboard.writeText(rulesText);
+                    showToast('Exact Firebase Rules copied! Paste in Firebase Console -> Rules -> Publish.');
+                  } catch {
+                    showToast('Select the rules box below and copy manually.');
+                  }
+                }}
+              >
+                <Copy size={14} /> Copy Exact Firebase Rules
+              </button>
+              <pre className="admin-rules-code">{buildFirebaseRulesJson(sessionStorage.getItem('pik_fb_uid') || '')}</pre>
             </div>
           </div>
         </div>
@@ -336,7 +436,12 @@ export default function AdminOrdersTab() {
                       <span className={`ecom-order-status-pill status-${String(order.status || 'pending').toLowerCase().replace(/[^a-z]/g, '')}`}>
                         {order.status}
                       </span>
-                      <span className="admin-order-source">{order.source || 'Storefront'}</span>
+                      <span className="admin-order-source">{order.customerType || order.source || 'Guest'}</span>
+                      {order.promoOptIn && (
+                        <span className="admin-order-source" style={{ background: 'rgba(34, 197, 94, 0.18)', color: '#86efac' }}>
+                          Promo Opt-In
+                        </span>
+                      )}
                     </div>
                     <small className="admin-order-date">
                       Placed: {new Date(order.createdAt).toLocaleString('en-IN')} • Payment: {order.paymentMethod}

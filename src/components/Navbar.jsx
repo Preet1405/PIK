@@ -10,7 +10,8 @@ import {
   ShoppingCart,
   Heart,
   Package,
-  MapPin
+  MapPin,
+  User
 } from 'lucide-react';
 import logoImg from '../assets/logo.jpg';
 
@@ -40,6 +41,8 @@ export default function Navbar({
     setIsCartOpen,
     setIsWishlistOpen,
     setIsOrdersOpen,
+    customerUser,
+    setIsCustomerModalOpen,
     showToast
   } = useContext(StoreContext);
 
@@ -179,6 +182,18 @@ export default function Navbar({
 
             {currentView === 'store' && (
               <>
+                <button
+                  type="button"
+                  className="nav-icon-btn nav-account-btn"
+                  onClick={() => setIsCustomerModalOpen(true)}
+                  title={customerUser ? `Signed in as ${customerUser.fullName}` : 'Customer Account / Sign In'}
+                >
+                  <User size={17} />
+                  <span className="nav-icon-label">
+                    {customerUser ? (customerUser.fullName || 'Account').split(' ')[0] : 'Account'}
+                  </span>
+                </button>
+
                 <button
                   type="button"
                   className="nav-icon-btn nav-orders-btn"
@@ -325,10 +340,20 @@ export default function Navbar({
               className="mobile-nav-link mobile-nav-btn"
               onClick={() => {
                 setMobileMenuOpen(false);
+                setIsCustomerModalOpen(true);
+              }}
+            >
+              {customerUser ? `My Account (${customerUser.fullName})` : 'Sign In / Create Account (Optional)'}
+            </button>
+            <button
+              type="button"
+              className="mobile-nav-link mobile-nav-btn"
+              onClick={() => {
+                setMobileMenuOpen(false);
                 setIsOrdersOpen(true);
               }}
             >
-              My Orders ({orders.length})
+              My Orders &amp; Track Order ({orders.length})
             </button>
             <button
               type="button"

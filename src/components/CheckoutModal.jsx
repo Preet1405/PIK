@@ -1,5 +1,6 @@
 import { useContext, useState } from 'react';
 import { StoreContext } from '../context/storeContextValue';
+import { getSafeHttpUrl } from '../config/cloudConfig';
 import {
   X,
   CheckCircle2,
@@ -11,7 +12,8 @@ import {
   Copy,
   ArrowLeft,
   ShieldCheck,
-  ExternalLink
+  ExternalLink,
+  User
 } from 'lucide-react';
 
 export default function CheckoutModal() {
@@ -32,6 +34,8 @@ function CheckoutModalInner() {
     buildOrderSummaryText,
     sendOrderViaWhatsapp,
     sendOrderViaEmail,
+    customerUser,
+    setIsCustomerModalOpen,
     showToast
   } = useContext(StoreContext);
 
@@ -39,19 +43,23 @@ function CheckoutModalInner() {
   const [deliveryType, setDeliveryType] = useState('courier');
   const [paymentMethod, setPaymentMethod] = useState('UPI / GPay / Bank Transfer');
   const [orderNote, setOrderNote] = useState('');
-  const [consentChecked, setConsentChecked] = useState(true);
+  const [consentChecked, setConsentChecked] = useState(false);
+  const [promoOptIn, setPromoOptIn] = useState(false);
+  const [showPolicySummary, setShowPolicySummary] = useState(false);
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState(null);
 
   const [customer, setCustomer] = useState(() => ({
-    fullName: '',
-    phone: '',
-    email: '',
-    address: '',
-    city: '',
-    state: 'Maharashtra',
-    pincode: deliveryPincode && /^\d{6}$/.test(deliveryPincode) ? deliveryPincode : '',
-    country: 'India'
+    fullName: customerUser?.fullName || '',
+    phone: customerUser?.phone || '',
+    email: customerUser?.email || '',
+    address: customerUser?.address || '',
+    city: customerUser?.city || '',
+    state: customerUser?.state || 'Maharashtra',
+    pincode:
+      customerUser?.pincode ||
+      (deliveryPincode && /^\d{6}$/.test(deliveryPincode) ? deliveryPincode : ''),
+    country: customerUser?.country || 'India'
   }));
 
   const activeItems = Array.isArray(checkoutItems) && checkoutItems.length > 0
@@ -112,6 +120,7 @@ function CheckoutModalInner() {
         deliveryType,
         paymentMethod,
         orderNote,
+        promoOptIn,
         usedCart
       });
       setConfirmedOrder(created);
@@ -174,6 +183,29 @@ function CheckoutModalInner() {
           {step === 1 && activeItems.length > 0 && (
             <form onSubmit={handleContinueToPayment} className="ecom-checkout-grid">
               <div className="ecom-checkout-form-col">
+                <div className="ecom-guest-bar">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                    <User size={15} />
+                    <span>
+                      {customerUser
+                        ? <>Signed in as <strong>{customerUser.fullName || customerUser.email}</strong></>
+                        : <>Ordering as <strong>Guest</strong> (no signup needed)</>}
+                    </span>
+                  </div>
+                  {!customerUser && (
+                    <button
+                      type="button"
+                      className="inline-link-btn"
+                      onClick={() => {
+                        handleClose();
+                        setIsCustomerModalOpen(true);
+                      }}
+                    >
+                      Sign In / Save Address
+                    </button>
+                  )}
+                </div>
+
                 <div className="ecom-delivery-mode-cards">
                   <button
                     type="button"
@@ -331,9 +363,44 @@ function CheckoutModalInner() {
                     type="checkbox"
                     checked={consentChecked}
                     onChange={(e) => setConsentChecked(e.target.checked)}
+                    required
                   />
                   <span>
-                    I consent to {(settings.storeName || 'SACHIN NOVELTY').trim()} using these details solely to fulfill my order (DPDP Act 2023 • Prepaid only, no COD • 7-day damaged-item replacement, no monetary refunds).
+                    I accept the{' '}
+                    <button
+                      type="button"
+                      className="inline-link-btn"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setShowPolicySummary((v) => !v);
+                      }}
+                    >
+                      Privacy Policy &amp; Terms
+                    </button>
+                    , and consent to {(settings.storeName || 'SACHIN NOVELTY').trim()} processing these order details under DPDP Act 2023 (Prepaid only, no COD • 7-day damaged-item replacement, no monetary refunds).
+                  </span>
+                </label>
+
+                {showPolicySummary && (
+                  <div style={{ background: 'rgba(128,44,92,0.06)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '0.7rem 0.85rem', fontSize: '0.76rem', color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: '0.75rem' }}>
+                    <strong>Key Privacy &amp; Order Terms Summary:</strong>
+                    <ul style={{ margin: '0.35rem 0 0 1.1rem', padding: 0 }}>
+                      <li><strong>Data Use (DPDP Act 2023):</strong> Contact &amp; address details are used strictly to verify prepaid payment, compute shipping, and fulfill your order. We never sell data or run ad pixels.</li>
+                      <li><strong>Payment:</strong> Prepaid orders only (UPI, Bank Transfer, or verified Payment Link). No Cash on Delivery (COD).</li>
+                      <li><strong>No Monetary Refunds:</strong> Confirmed orders are final; damaged/wrong items reported within 7 days with an unboxing photo/video are eligible for replacement assistance.</li>
+                      <li><strong>Rights:</strong> Request access, correction, or deletion anytime via {settings.businessEmail || 'bagscovers1978@gmail.com'}.</li>
+                    </ul>
+                  </div>
+                )}
+
+                <label className="ecom-consent-row">
+                  <input
+                    type="checkbox"
+                    checked={promoOptIn}
+                    onChange={(e) => setPromoOptIn(e.target.checked)}
+                  />
+                  <span>
+                    Optional: Send me new product launches, festive offers &amp; restock updates on WhatsApp or Email.
                   </span>
                 </label>
 
@@ -524,9 +591,9 @@ function CheckoutModalInner() {
                 </div>
               )}
 
-              {settings.paymentLinkUrl && (
+              {getSafeHttpUrl(settings.paymentLinkUrl) && (
                 <a
-                  href={settings.paymentLinkUrl}
+                  href={getSafeHttpUrl(settings.paymentLinkUrl)}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-primary"

@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { StoreContext } from './storeContextValue';
 import { DEFAULT_CATEGORIES, DEFAULT_PRODUCTS, DEFAULT_SETTINGS } from './storeDefaults';
-import { getFirebaseDbUrl, getFirebaseWebApiKey, GITHUB_REPO, GITHUB_BRANCH } from '../config/cloudConfig';
+import { getFirebaseDbUrl, getFirebaseWebApiKey, ADMIN_UID, getSafeHttpUrl, GITHUB_REPO, GITHUB_BRANCH } from '../config/cloudConfig';
 import { resolveMumbaiLocation, calculateLocalDistanceShipping, SHOP_ORIGIN } from '../utils/shippingDistance';
 
 // BroadcastChannel for instant 0ms tab-to-tab sync on the same device
@@ -108,6 +108,43 @@ const sha256Hex = async (text) => {
     .join('');
 };
 
+const ORDER_ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const generateSecureOrderId = (now = new Date()) => {
+  const datePart = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+  let suffix = '';
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    const bytes = new Uint8Array(8);
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length; i += 1) {
+      suffix += ORDER_ID_ALPHABET[bytes[i] % ORDER_ID_ALPHABET.length];
+    }
+  } else {
+    for (let i = 0; i < 8; i += 1) {
+      suffix += ORDER_ID_ALPHABET[Math.floor(Math.random() * ORDER_ID_ALPHABET.length)];
+    }
+  }
+  return `PIK-${datePart}-${suffix}`;
+};
+
+// Un-guessable SHA-256 key for non-PII status tracking (Order ID + last 6 phone digits)
+const computeTrackingKey = async (orderId, phone) => {
+  const cleanId = String(orderId || '').trim().toUpperCase();
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!cleanId || digits.length < 6) return '';
+  return sha256Hex(`${cleanId}:${digits.slice(-6)}`);
+};
+
+// Strip all PII (name, phone, email, address) from public /orderTracking status snapshots
+const buildTrackingSnapshot = (order) => ({
+  orderId: order.orderId,
+  status: order.status || 'Pending',
+  courierName: order.courierName || '',
+  trackingNumber: order.trackingNumber || '',
+  adminNote: order.adminNote || '',
+  deliveryType: order.deliveryType || 'courier',
+  updatedAt: order.updatedAt || order.createdAt || new Date().toISOString()
+});
+
 export const StoreProvider = ({ children }) => {
   const [categories, setCategories] = useState(() => {
     const parsed = safeParseJson(localStorage.getItem('pik_categories'), null);
@@ -133,7 +170,12 @@ export const StoreProvider = ({ children }) => {
 
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(() => {
     if (sessionStorage.getItem('pik_admin_logged') !== 'true') return false;
-    if (getFirebaseWebApiKey() && !sessionStorage.getItem('pik_fb_id_token')) return false;
+    if (getFirebaseWebApiKey()) {
+      const token = sessionStorage.getItem('pik_fb_id_token');
+      const uid = sessionStorage.getItem('pik_fb_uid');
+      if (!token) return false;
+      if (ADMIN_UID && uid !== ADMIN_UID) return false;
+    }
     return true;
   });
   const [adminEmail, setAdminEmail] = useState(() => sessionStorage.getItem('pik_fb_email') || '');
@@ -158,12 +200,12 @@ export const StoreProvider = ({ children }) => {
     const parsed = safeParseJson(localStorage.getItem('pik_orders'), []);
     return Array.isArray(parsed) ? parsed : [];
   });
-  const [adminOrders, setAdminOrders] = useState(() => {
-    const parsed = safeParseJson(localStorage.getItem('pik_admin_orders'), []);
-    return Array.isArray(parsed) ? parsed : [];
-  });
+  // Keep adminOrders strictly in memory for active Admin session (never dump customer PII to localStorage)
+  const [adminOrders, setAdminOrders] = useState([]);
   const [ordersSyncStatus, setOrdersSyncStatus] = useState('idle');
   const [isLoadingOrders, setIsLoadingOrders] = useState(false);
+  const [adminGithubToken, setAdminGithubToken] = useState(() => localStorage.getItem('pik_gh_token') || '');
+  const [adminGithubSyncStatus, setAdminGithubSyncStatus] = useState('idle');
   const [deliveryPincode, setDeliveryPincode] = useState(() => {
     return localStorage.getItem('pik_delivery_pincode') || '';
   });
@@ -173,12 +215,20 @@ export const StoreProvider = ({ children }) => {
   const [checkoutItems, setCheckoutItems] = useState(null);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
 
+  // Optional Customer Account State (isolated from Admin sessionStorage)
+  const [customerUser, setCustomerUser] = useState(() => {
+    const parsed = safeParseJson(localStorage.getItem('pik_customer_profile'), null);
+    return parsed && typeof parsed === 'object' && parsed.uid ? parsed : null;
+  });
+  const [isCustomerModalOpen, setIsCustomerModalOpen] = useState(false);
+
   // Refs always hold latest state to eliminate stale closures during async sync & SSE callbacks
   const productsRef = useRef(products);
   const categoriesRef = useRef(categories);
   const settingsRef = useRef(settings);
   const ordersRef = useRef(orders);
   const adminOrdersRef = useRef(adminOrders);
+  const customerUserRef = useRef(customerUser);
   const lastSyncVersionRef = useRef(
     localStorage.getItem('pik_products')
       ? (parseInt(localStorage.getItem('pik_synced_cloud_v') || localStorage.getItem('pik_last_local_update') || '0', 10) || 0)
@@ -219,8 +269,25 @@ export const StoreProvider = ({ children }) => {
 
   useEffect(() => {
     adminOrdersRef.current = adminOrders;
-    safeSetStorage('pik_admin_orders', JSON.stringify(adminOrders));
+    try {
+      localStorage.removeItem('pik_admin_orders');
+    } catch {
+      // Clean up legacy PII cache if present
+    }
   }, [adminOrders]);
+
+  useEffect(() => {
+    customerUserRef.current = customerUser;
+    if (customerUser) {
+      safeSetStorage('pik_customer_profile', JSON.stringify(customerUser));
+    } else {
+      try {
+        localStorage.removeItem('pik_customer_profile');
+      } catch {
+        // Ignore
+      }
+    }
+  }, [customerUser]);
 
   useEffect(() => {
     if (deliveryPincode) {
@@ -712,7 +779,7 @@ export const StoreProvider = ({ children }) => {
       let sha = undefined;
       const getRes = await fetch(`${apiUrl}?ref=${GITHUB_BRANCH}`, {
         headers: {
-          Authorization: `token ${token}`,
+          Authorization: `Bearer ${token}`,
           Accept: 'application/vnd.github.v3+json'
         }
       });
@@ -724,7 +791,7 @@ export const StoreProvider = ({ children }) => {
       const putRes = await fetch(apiUrl, {
         method: 'PUT',
         headers: {
-          Authorization: `token ${token}`,
+          Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
           Accept: 'application/vnd.github.v3+json'
         },
@@ -946,9 +1013,55 @@ export const StoreProvider = ({ children }) => {
           }
         );
         const data = await res.json();
+        const fbErr = String(data?.error?.message || '');
         if (!res.ok || !data.idToken) {
+          if (fbErr.includes('TOO_MANY_ATTEMPTS_TRY_LATER')) {
+            return {
+              ok: false,
+              rateLimited: true,
+              error: 'Firebase temporarily blocked sign-ins after repeated failed attempts. Wait 2-3 minutes or reset your password in Firebase Console.'
+            };
+          }
           return recordFailure('Invalid admin email or password.');
         }
+        if (ADMIN_UID && data.localId !== ADMIN_UID) {
+          return recordFailure('Access denied: This account does not have Admin privileges.');
+        }
+
+        const dbUrl = getFirebaseDbUrl();
+        if (dbUrl && data.localId) {
+          try {
+            const custRes = await fetch(
+              `${dbUrl}/customers/${encodeURIComponent(data.localId)}.json?auth=${encodeURIComponent(data.idToken)}`
+            );
+            if (custRes.ok) {
+              const custProfile = await custRes.json().catch(() => null);
+              if (custProfile && typeof custProfile === 'object') {
+                return recordFailure('Access denied: Customer accounts cannot access Admin.');
+              }
+            }
+          } catch {
+            // Continue to RTDB admin rule check below
+          }
+
+          try {
+            const ordersRes = await fetch(
+              `${dbUrl}/orders.json?shallow=true&auth=${encodeURIComponent(data.idToken)}`
+            );
+            if (ordersRes.status === 401 || ordersRes.status === 403) {
+              loginFailuresRef.current = { count: 0, lockedUntil: 0 };
+              return {
+                ok: false,
+                rulesUidMismatch: true,
+                uid: data.localId,
+                error: 'Your Firebase Rules UID does not match your Admin UID yet.'
+              };
+            }
+          } catch {
+            return { ok: false, error: 'Network error while verifying Admin permissions with Firebase.' };
+          }
+        }
+
         loginFailuresRef.current = { count: 0, lockedUntil: 0 };
         sessionStorage.setItem('pik_fb_id_token', data.idToken);
         sessionStorage.setItem('pik_fb_refresh_token', data.refreshToken || '');
@@ -994,6 +1107,8 @@ export const StoreProvider = ({ children }) => {
   const logoutAdmin = () => {
     setIsAdminLoggedIn(false);
     setAdminEmail('');
+    setAdminOrders([]);
+    adminOrdersRef.current = [];
     sessionStorage.removeItem('pik_admin_logged');
     sessionStorage.removeItem('pik_fb_id_token');
     sessionStorage.removeItem('pik_fb_refresh_token');
@@ -1066,7 +1181,7 @@ export const StoreProvider = ({ children }) => {
               {
                 method: 'PUT',
                 headers: {
-                  Authorization: `token ${token}`,
+                  Authorization: `Bearer ${token}`,
                   'Content-Type': 'application/json',
                   Accept: 'application/vnd.github.v3+json'
                 },
@@ -1137,9 +1252,9 @@ export const StoreProvider = ({ children }) => {
     const whatsappUrl = `https://wa.me/${cleanNumber}?text=${encodedMessage}`;
     if (copied) {
       showToast('Photo copied! When WhatsApp opens, click PASTE (Ctrl+V) in chat to attach the image.');
-      setTimeout(() => { window.open(whatsappUrl, '_blank'); }, 2000);
+      setTimeout(() => { window.open(whatsappUrl, '_blank', 'noopener,noreferrer'); }, 2000);
     } else {
-      window.open(whatsappUrl, '_blank');
+      window.open(whatsappUrl, '_blank', 'noopener,noreferrer');
     }
   };
 
@@ -1471,18 +1586,21 @@ export const StoreProvider = ({ children }) => {
     [buildCustomerConfirmationText]
   );
 
-  // Optional Webhook trigger (for WhatsApp Business API / Make / Zapier / Google Apps Script)
+  // Optional Webhook trigger (HTTPS only; for WhatsApp Business API / Make / Zapier)
   const triggerOrderWebhook = useCallback(async (order, eventType) => {
-    let webhookUrl;
+    let rawWebhook;
     try {
-      webhookUrl = (localStorage.getItem('pik_order_webhook') || '').trim();
+      rawWebhook = (localStorage.getItem('pik_order_webhook') || '').trim();
     } catch {
       return { ok: false, reason: 'not_configured' };
     }
-    if (!webhookUrl) return { ok: false, reason: 'not_configured' };
+    const safeUrl = getSafeHttpUrl(rawWebhook);
+    if (!safeUrl || !safeUrl.startsWith('https://')) {
+      return { ok: false, reason: 'not_configured' };
+    }
 
     try {
-      const res = await fetch(webhookUrl, {
+      const res = await fetch(safeUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1498,8 +1616,329 @@ export const StoreProvider = ({ children }) => {
     }
   }, []);
 
+  // ─── Customer Account Helpers & Cross-Device Order Lookup ───
+  const getValidCustomerIdToken = useCallback(async () => {
+    const apiKey = getFirebaseWebApiKey();
+    if (!apiKey) return '';
+    const idToken = localStorage.getItem('pik_customer_token') || '';
+    const refreshToken = localStorage.getItem('pik_customer_refresh') || '';
+    const expiresAt = parseInt(localStorage.getItem('pik_customer_expires_at') || '0', 10) || 0;
+
+    if (idToken && Date.now() < expiresAt - 60000) return idToken;
+    if (!refreshToken) return idToken;
+
+    try {
+      const res = await fetch(`https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(apiKey)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(refreshToken)}`
+      });
+      if (!res.ok) return '';
+      const data = await res.json();
+      if (data.id_token) {
+        localStorage.setItem('pik_customer_token', data.id_token);
+        if (data.refresh_token) localStorage.setItem('pik_customer_refresh', data.refresh_token);
+        localStorage.setItem('pik_customer_expires_at', String(Date.now() + (Number(data.expires_in) || 3600) * 1000));
+        return data.id_token;
+      }
+    } catch {
+      return '';
+    }
+    return '';
+  }, []);
+
+  const saveCustomerProfile = useCallback(
+    async (updates) => {
+      const current = customerUserRef.current;
+      if (!current || !current.uid) return { ok: false };
+      const merged = { ...current, ...updates, updatedAt: new Date().toISOString() };
+      delete merged.orders;
+      customerUserRef.current = merged;
+      setCustomerUser(merged);
+
+      const dbUrl = getFirebaseDbUrl();
+      if (dbUrl) {
+        try {
+          const token = await getValidCustomerIdToken();
+          if (token) {
+            await fetch(`${dbUrl}/customers/${encodeURIComponent(current.uid)}.json?auth=${encodeURIComponent(token)}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(merged)
+            });
+          }
+        } catch {
+          // Keep locally
+        }
+      }
+      return { ok: true, profile: merged };
+    },
+    [getValidCustomerIdToken]
+  );
+
+  const registerCustomer = useCallback(async ({ fullName, email, password, phone }) => {
+    const apiKey = getFirebaseWebApiKey();
+    if (!apiKey) return { ok: false, error: 'Account sign-up is not configured.' };
+    const cleanEmail = (email || '').trim();
+    const cleanName = (fullName || '').trim();
+    const cleanPhone = (phone || '').trim();
+    if (!cleanName || !cleanEmail || !password || password.length < 6) {
+      return { ok: false, error: 'Enter full name, valid email, and password (min 6 characters).' };
+    }
+
+    try {
+      const res = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail, password, returnSecureToken: true })
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.idToken) {
+        const msg = data?.error?.message || '';
+        if (msg.includes('EMAIL_EXISTS')) return { ok: false, error: 'An account with this email already exists. Please Sign In.' };
+        if (msg.includes('INVALID_EMAIL')) return { ok: false, error: 'Please enter a valid email address.' };
+        if (msg.includes('WEAK_PASSWORD')) return { ok: false, error: 'Password must be at least 6 characters.' };
+        return { ok: false, error: 'Could not create account. Please try again.' };
+      }
+
+      localStorage.setItem('pik_customer_token', data.idToken);
+      localStorage.setItem('pik_customer_refresh', data.refreshToken || '');
+      localStorage.setItem('pik_customer_expires_at', String(Date.now() + (Number(data.expiresIn) || 3600) * 1000));
+
+      const existingIds = (ordersRef.current || []).map((o) => o.orderId).filter(Boolean);
+      const profile = {
+        uid: data.localId,
+        email: cleanEmail,
+        fullName: cleanName,
+        phone: cleanPhone,
+        address: '',
+        city: '',
+        state: 'Maharashtra',
+        pincode: '',
+        country: 'India',
+        savedOrderIds: existingIds,
+        createdAt: new Date().toISOString()
+      };
+
+      customerUserRef.current = profile;
+      setCustomerUser(profile);
+
+      const dbUrl = getFirebaseDbUrl();
+      if (dbUrl) {
+        await fetch(`${dbUrl}/customers/${encodeURIComponent(profile.uid)}.json?auth=${encodeURIComponent(data.idToken)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(profile)
+        }).catch(() => {});
+      }
+
+      showToast(`Welcome, ${cleanName}! Account created.`);
+      return { ok: true, profile };
+    } catch {
+      return { ok: false, error: 'Network error while creating account.' };
+    }
+  }, []);
+
+  const loginCustomer = useCallback(async ({ email, password }) => {
+    const apiKey = getFirebaseWebApiKey();
+    if (!apiKey) return { ok: false, error: 'Account login is not configured.' };
+    const cleanEmail = (email || '').trim();
+    if (!cleanEmail || !password) return { ok: false, error: 'Enter email and password.' };
+
+    try {
+      const res = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail, password, returnSecureToken: true })
+        }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.idToken) {
+        return { ok: false, error: 'Incorrect email or password.' };
+      }
+
+      localStorage.setItem('pik_customer_token', data.idToken);
+      localStorage.setItem('pik_customer_refresh', data.refreshToken || '');
+      localStorage.setItem('pik_customer_expires_at', String(Date.now() + (Number(data.expiresIn) || 3600) * 1000));
+
+      let profile = {
+        uid: data.localId,
+        email: cleanEmail,
+        fullName: cleanEmail.split('@')[0],
+        phone: '',
+        address: '',
+        city: '',
+        state: 'Maharashtra',
+        pincode: '',
+        country: 'India',
+        savedOrderIds: []
+      };
+      let remoteCustomerOrders = [];
+
+      const dbUrl = getFirebaseDbUrl();
+      if (dbUrl) {
+        try {
+          const profRes = await fetch(`${dbUrl}/customers/${encodeURIComponent(data.localId)}.json?auth=${encodeURIComponent(data.idToken)}`);
+          if (profRes.ok) {
+            const remoteProf = await profRes.json();
+            if (remoteProf && typeof remoteProf === 'object') {
+              if (remoteProf.orders && typeof remoteProf.orders === 'object') {
+                remoteCustomerOrders = Object.values(remoteProf.orders).filter((o) => o && o.orderId);
+              }
+              const { orders: _omitOrders, ...profFields } = remoteProf;
+              void _omitOrders;
+              profile = { ...profile, ...profFields, uid: data.localId, email: cleanEmail };
+            }
+          }
+        } catch {
+          // Fallback to minimal profile
+        }
+      }
+
+      customerUserRef.current = profile;
+      setCustomerUser(profile);
+
+      if (remoteCustomerOrders.length > 0) {
+        setOrders((prev) => {
+          const map = new Map();
+          remoteCustomerOrders.forEach((o) => map.set(o.orderId, o));
+          prev.forEach((o) => {
+            if (o && o.orderId && !map.has(o.orderId)) map.set(o.orderId, o);
+          });
+          return Array.from(map.values())
+            .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+            .slice(0, 30);
+        });
+      }
+
+      showToast(`Welcome back, ${profile.fullName || cleanEmail}!`);
+      return { ok: true, profile };
+    } catch {
+      return { ok: false, error: 'Network error while signing in.' };
+    }
+  }, []);
+
+  const logoutCustomer = useCallback(() => {
+    try {
+      localStorage.removeItem('pik_customer_token');
+      localStorage.removeItem('pik_customer_refresh');
+      localStorage.removeItem('pik_customer_expires_at');
+      localStorage.removeItem('pik_customer_profile');
+    } catch {
+      // Ignore
+    }
+    customerUserRef.current = null;
+    setCustomerUser(null);
+    setOrders((prev) => prev.filter((o) => !o.customerUid));
+    showToast('Signed out of customer account.');
+  }, []);
+
+  const sendCustomerPasswordReset = useCallback(async (email) => {
+    const apiKey = getFirebaseWebApiKey();
+    const cleanEmail = (email || '').trim();
+    if (!apiKey || !cleanEmail) return { ok: false, error: 'Enter your registered email first.' };
+    try {
+      const res = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestType: 'PASSWORD_RESET', email: cleanEmail })
+        }
+      );
+      if (!res.ok) return { ok: false, error: 'Could not send reset email. Check the address.' };
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Network error sending password reset.' };
+    }
+  }, []);
+
+  // Guest + Cross-Device Order Tracking Lookup (uses SHA-256 non-PII /orderTracking node)
+  const lookupOrderByIdAndPhone = useCallback(async (orderIdInput, phoneInput) => {
+    const cleanOrderId = (orderIdInput || '').trim().toUpperCase();
+    const phoneDigits = (phoneInput || '').replace(/\D/g, '');
+    if (!cleanOrderId || phoneDigits.length < 6) {
+      return { ok: false, error: 'Enter your Order ID (e.g. PIK-...) and mobile number.' };
+    }
+    const phoneTail = phoneDigits.slice(-6);
+
+    const localMatch = (ordersRef.current || []).find((o) => {
+      const oidMatch = String(o.orderId || '').toUpperCase() === cleanOrderId;
+      const ordDigits = String(o.customer?.phone || '').replace(/\D/g, '');
+      return oidMatch && ordDigits.endsWith(phoneTail);
+    });
+
+    const dbUrl = getFirebaseDbUrl();
+    if (!dbUrl) {
+      return localMatch
+        ? { ok: true, order: localMatch }
+        : { ok: false, error: 'Order not found on this device.' };
+    }
+
+    try {
+      const trackingKey = await computeTrackingKey(cleanOrderId, phoneDigits);
+      if (!trackingKey) return { ok: false, error: 'Invalid Order ID or mobile number.' };
+      const res = await fetch(`${dbUrl}/orderTracking/${encodeURIComponent(trackingKey)}.json`);
+      if (res.status === 401 || res.status === 403) {
+        return localMatch
+          ? { ok: true, order: localMatch }
+          : { ok: false, error: 'Cloud tracking requires Firebase orderTracking rules to be enabled.' };
+      }
+      if (!res.ok) {
+        return localMatch
+          ? { ok: true, order: localMatch }
+          : { ok: false, error: 'Order not found.' };
+      }
+      const remoteStatus = await res.json();
+      if (!remoteStatus || !remoteStatus.orderId) {
+        return localMatch
+          ? { ok: true, order: localMatch }
+          : { ok: false, error: 'Order ID and mobile number did not match any order.' };
+      }
+
+      const mergedOrder = localMatch
+        ? {
+            ...localMatch,
+            status: remoteStatus.status || localMatch.status,
+            courierName: remoteStatus.courierName ?? localMatch.courierName,
+            trackingNumber: remoteStatus.trackingNumber ?? localMatch.trackingNumber,
+            adminNote: remoteStatus.adminNote ?? localMatch.adminNote,
+            updatedAt: remoteStatus.updatedAt || localMatch.updatedAt
+          }
+        : {
+            orderId: remoteStatus.orderId,
+            createdAt: remoteStatus.updatedAt || new Date().toISOString(),
+            updatedAt: remoteStatus.updatedAt || new Date().toISOString(),
+            status: remoteStatus.status || 'Pending',
+            courierName: remoteStatus.courierName || '',
+            trackingNumber: remoteStatus.trackingNumber || '',
+            adminNote: remoteStatus.adminNote || '',
+            deliveryType: remoteStatus.deliveryType || 'courier',
+            items: [],
+            total: 0,
+            currency: settingsRef.current.currency || '₹',
+            customer: { phone: phoneInput.trim(), city: 'Verified Lookup' }
+          };
+
+      setOrders((prev) => {
+        const rest = prev.filter((o) => o.orderId !== mergedOrder.orderId);
+        return [mergedOrder, ...rest].slice(0, 30);
+      });
+      return { ok: true, order: mergedOrder };
+    } catch {
+      return localMatch
+        ? { ok: true, order: localMatch }
+        : { ok: false, error: 'Network error checking order.' };
+    }
+  }, []);
+
   const placeOrder = useCallback(
-    async ({ items, customer, deliveryType, paymentMethod, orderNote, usedCart }) => {
+    async ({ items, customer, deliveryType, paymentMethod, orderNote, promoOptIn = false, usedCart }) => {
       const currency = settingsRef.current.currency || '₹';
       const normalizedItems = items.map((item) => ({
         productId: item.product.id,
@@ -1516,11 +1955,13 @@ export const StoreProvider = ({ children }) => {
       const shippingAmount = shippingDetails.ready ? shippingDetails.fee : 0;
       const total = subtotal + shippingAmount;
 
+      const activeAccount = customerUserRef.current;
       const now = new Date();
-      const datePart = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
-      const randPart = String(Math.floor(1000 + Math.random() * 9000));
+      const orderId = generateSecureOrderId(now);
+      const trackingKey = await computeTrackingKey(orderId, customer?.phone);
       const newOrder = {
-        orderId: `PIK-${datePart}-${randPart}`,
+        orderId,
+        trackingKey,
         createdAt: now.toISOString(),
         updatedAt: now.toISOString(),
         currency,
@@ -1534,6 +1975,9 @@ export const StoreProvider = ({ children }) => {
         paymentMethod,
         orderNote: (orderNote || '').trim(),
         customer,
+        customerUid: activeAccount?.uid || '',
+        customerType: activeAccount?.uid ? 'Account' : 'Guest',
+        promoOptIn: Boolean(promoOptIn),
         status: 'Pending',
         trackingNumber: '',
         courierName: '',
@@ -1542,23 +1986,55 @@ export const StoreProvider = ({ children }) => {
       };
 
       setOrders((prev) => [newOrder, ...prev].slice(0, 30));
-      setAdminOrders((prev) => [newOrder, ...prev]);
+      if (isAdminLoggedIn) {
+        setAdminOrders((prev) => [newOrder, ...prev]);
+      }
       if (usedCart) {
         setCartEntries([]);
       }
 
-      // Push customer order to Firebase /orders/<orderId> if rules allow
       const dbUrl = getFirebaseDbUrl();
       if (dbUrl) {
-        try {
-          await fetch(`${dbUrl}/orders/${encodeURIComponent(newOrder.orderId)}.json`, {
+        // 1. Write full PII order to admin-only /orders node
+        await fetch(`${dbUrl}/orders/${encodeURIComponent(newOrder.orderId)}.json`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(newOrder)
+        }).catch(() => {});
+
+        // 2. Write non-PII status snapshot to /orderTracking node
+        if (trackingKey) {
+          await fetch(`${dbUrl}/orderTracking/${encodeURIComponent(trackingKey)}.json`, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(newOrder)
-          });
-        } catch {
-          // Safe fallback: local order preserved
+            body: JSON.stringify(buildTrackingSnapshot(newOrder))
+          }).catch(() => {});
         }
+      }
+
+      // 3. Update signed-in customer's own private /customers/$uid/orders & saved address
+      if (activeAccount && activeAccount.uid) {
+        const nextIds = Array.from(new Set([newOrder.orderId, ...(activeAccount.savedOrderIds || [])])).slice(0, 30);
+        if (dbUrl) {
+          const custToken = await getValidCustomerIdToken();
+          if (custToken) {
+            await fetch(`${dbUrl}/customers/${encodeURIComponent(activeAccount.uid)}/orders/${encodeURIComponent(newOrder.orderId)}.json?auth=${encodeURIComponent(custToken)}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(newOrder)
+            }).catch(() => {});
+          }
+        }
+        await saveCustomerProfile({
+          fullName: customer.fullName || activeAccount.fullName,
+          phone: customer.phone || activeAccount.phone,
+          address: deliveryType === 'courier' ? customer.address : activeAccount.address,
+          city: deliveryType === 'courier' ? customer.city : activeAccount.city,
+          state: deliveryType === 'courier' ? customer.state : activeAccount.state,
+          pincode: deliveryType === 'courier' ? customer.pincode : activeAccount.pincode,
+          country: deliveryType === 'courier' ? customer.country : activeAccount.country,
+          savedOrderIds: nextIds
+        });
       }
 
       // Fire automated customer email receipt (if EmailJS configured) + optional webhook
@@ -1572,7 +2048,7 @@ export const StoreProvider = ({ children }) => {
       );
       return { ...newOrder, autoEmailStatus: emailRes.reason };
     },
-    [calculateShippingDetails, triggerAutomatedEmail, triggerOrderWebhook]
+    [calculateShippingDetails, getValidCustomerIdToken, isAdminLoggedIn, saveCustomerProfile, triggerAutomatedEmail, triggerOrderWebhook]
   );
 
   // Fetch all orders from Firebase for Admin Orders Dashboard
@@ -1629,6 +2105,88 @@ export const StoreProvider = ({ children }) => {
     }
   }, [getValidFirebaseIdToken]);
 
+  // Securely save Admin GitHub PAT in Admin-only Firebase /adminSecrets (never public /store)
+  const saveAdminGithubToken = useCallback(async (rawToken) => {
+    const cleaned = (rawToken || '').trim();
+    setAdminGithubToken(cleaned);
+    if (cleaned) {
+      safeSetStorage('pik_gh_token', cleaned);
+    } else {
+      localStorage.removeItem('pik_gh_token');
+    }
+
+    const dbUrl = getFirebaseDbUrl();
+    const idToken = await getValidFirebaseIdToken();
+    if (!dbUrl || !idToken || !isAdminLoggedIn) {
+      setAdminGithubSyncStatus('local_only');
+      return { ok: true, cloudSynced: false, reason: 'local_only' };
+    }
+
+    try {
+      const res = await fetch(
+        `${dbUrl}/adminSecrets/githubToken.json?auth=${encodeURIComponent(idToken)}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(cleaned)
+        }
+      );
+      if (res.status === 401 || res.status === 403) {
+        setAdminGithubSyncStatus('rules_needed');
+        return { ok: true, cloudSynced: false, reason: 'rules_needed' };
+      }
+      if (!res.ok) {
+        setAdminGithubSyncStatus('error');
+        return { ok: false, cloudSynced: false, reason: `http_${res.status}` };
+      }
+      setAdminGithubSyncStatus('synced');
+      return { ok: true, cloudSynced: true };
+    } catch {
+      setAdminGithubSyncStatus('error');
+      return { ok: false, cloudSynced: false, reason: 'network_error' };
+    }
+  }, [getValidFirebaseIdToken, isAdminLoggedIn]);
+
+  // Automatically restore/seed Admin GitHub token across devices & browser clears when Admin signs in
+  useEffect(() => {
+    if (!isAdminLoggedIn) return;
+    let cancelled = false;
+    (async () => {
+      const dbUrl = getFirebaseDbUrl();
+      const idToken = await getValidFirebaseIdToken();
+      if (!dbUrl || !idToken) return;
+      try {
+        const res = await fetch(
+          `${dbUrl}/adminSecrets/githubToken.json?auth=${encodeURIComponent(idToken)}`
+        );
+        if (cancelled) return;
+        if (res.status === 401 || res.status === 403) {
+          setAdminGithubSyncStatus('rules_needed');
+          return;
+        }
+        if (!res.ok) return;
+        const remoteToken = await res.json();
+        if (cancelled) return;
+        if (typeof remoteToken === 'string' && remoteToken.trim()) {
+          const cleaned = remoteToken.trim();
+          setAdminGithubToken(cleaned);
+          safeSetStorage('pik_gh_token', cleaned);
+          setAdminGithubSyncStatus('synced');
+        } else {
+          const localToken = (localStorage.getItem('pik_gh_token') || '').trim();
+          if (localToken) {
+            await saveAdminGithubToken(localToken);
+          }
+        }
+      } catch {
+        // Silent network fallback to local token
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdminLoggedIn, getValidFirebaseIdToken, saveAdminGithubToken]);
+
   const refreshCustomerOrdersStatus = useCallback(async () => {
     const dbUrl = getFirebaseDbUrl();
     const currentOrders = ordersRef.current || [];
@@ -1637,10 +2195,20 @@ export const StoreProvider = ({ children }) => {
       const updated = await Promise.all(
         currentOrders.slice(0, 10).map(async (ord) => {
           try {
-            const res = await fetch(`${dbUrl}/orders/${encodeURIComponent(ord.orderId)}.json`);
+            const key = ord.trackingKey || await computeTrackingKey(ord.orderId, ord.customer?.phone);
+            if (!key) return ord;
+            const res = await fetch(`${dbUrl}/orderTracking/${encodeURIComponent(key)}.json`);
             if (!res.ok) return ord;
-            const remote = await res.json();
-            return remote && remote.orderId ? remote : ord;
+            const remoteStatus = await res.json();
+            if (!remoteStatus || !remoteStatus.orderId) return ord;
+            return {
+              ...ord,
+              status: remoteStatus.status || ord.status,
+              courierName: remoteStatus.courierName ?? ord.courierName,
+              trackingNumber: remoteStatus.trackingNumber ?? ord.trackingNumber,
+              adminNote: remoteStatus.adminNote ?? ord.adminNote,
+              updatedAt: remoteStatus.updatedAt || ord.updatedAt
+            };
           } catch {
             return ord;
           }
@@ -1673,7 +2241,7 @@ export const StoreProvider = ({ children }) => {
         showToast('Customer mobile number is missing or invalid.');
         return;
       }
-      window.open(url, '_blank');
+      window.open(url, '_blank', 'noopener,noreferrer');
     },
     [getCustomerWhatsappUrl]
   );
@@ -1687,7 +2255,7 @@ export const StoreProvider = ({ children }) => {
       }
       const subject = `Order ${order.orderId} ${order.status} — ${(settingsRef.current.storeName || 'SACHIN NOVELTY').trim()}`;
       const body = buildCustomerConfirmationText(order).replace(/\*/g, '');
-      window.open(`mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`, '_blank');
+      window.open(`mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`, '_blank', 'noopener,noreferrer');
     },
     [buildCustomerConfirmationText]
   );
@@ -1723,6 +2291,29 @@ export const StoreProvider = ({ children }) => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(updatedOrder)
           });
+
+          const trackKey = updatedOrder.trackingKey || await computeTrackingKey(orderId, updatedOrder.customer?.phone);
+          if (trackKey) {
+            const trackUrl = idToken
+              ? `${dbUrl}/orderTracking/${encodeURIComponent(trackKey)}.json?auth=${encodeURIComponent(idToken)}`
+              : `${dbUrl}/orderTracking/${encodeURIComponent(trackKey)}.json`;
+            await fetch(trackUrl, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(buildTrackingSnapshot(updatedOrder))
+            }).catch(() => {});
+          }
+
+          if (updatedOrder.customerUid && idToken) {
+            await fetch(
+              `${dbUrl}/customers/${encodeURIComponent(updatedOrder.customerUid)}/orders/${encodeURIComponent(orderId)}.json?auth=${encodeURIComponent(idToken)}`,
+              {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(updatedOrder)
+              }
+            ).catch(() => {});
+          }
         } catch {
           // Keep local update
         }
@@ -1758,12 +2349,13 @@ export const StoreProvider = ({ children }) => {
     async ({ customer, itemsText, subtotal, shippingAmount, paymentMethod, status, orderNote }) => {
       const currency = settingsRef.current.currency || '₹';
       const now = new Date();
-      const datePart = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
-      const randPart = String(Math.floor(1000 + Math.random() * 9000));
+      const orderId = generateSecureOrderId(now);
+      const trackingKey = await computeTrackingKey(orderId, customer?.phone);
       const cleanSub = Math.max(0, Number(subtotal) || 0);
       const cleanShip = Math.max(0, Number(shippingAmount) || 0);
       const newOrder = {
-        orderId: `PIK-${datePart}-${randPart}`,
+        orderId,
+        trackingKey,
         createdAt: now.toISOString(),
         updatedAt: now.toISOString(),
         currency,
@@ -1806,6 +2398,16 @@ export const StoreProvider = ({ children }) => {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(newOrder)
           });
+          if (trackingKey) {
+            const trackUrl = idToken
+              ? `${dbUrl}/orderTracking/${encodeURIComponent(trackingKey)}.json?auth=${encodeURIComponent(idToken)}`
+              : `${dbUrl}/orderTracking/${encodeURIComponent(trackingKey)}.json`;
+            await fetch(trackUrl, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(buildTrackingSnapshot(newOrder))
+            }).catch(() => {});
+          }
         } catch {
           // Ignore
         }
@@ -1820,7 +2422,7 @@ export const StoreProvider = ({ children }) => {
     (order) => {
       const cleanNumber = (settingsRef.current.whatsappNumber || '9869468143').replace(/\D/g, '');
       const text = buildOrderSummaryText(order);
-      window.open(`https://wa.me/${cleanNumber}?text=${encodeURIComponent(text)}`, '_blank');
+      window.open(`https://wa.me/${cleanNumber}?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
     },
     [buildOrderSummaryText]
   );
@@ -1830,7 +2432,7 @@ export const StoreProvider = ({ children }) => {
       const email = settingsRef.current.businessEmail || 'bagscovers1978@gmail.com';
       const subject = `Order ${order.orderId} — ${settingsRef.current.storeName || 'SACHIN NOVELTY'}`;
       const body = buildOrderSummaryText(order).replace(/\*/g, '');
-      window.open(`mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`, '_blank');
+      window.open(`mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`, '_blank', 'noopener,noreferrer');
     },
     [buildOrderSummaryText]
   );
@@ -1878,6 +2480,15 @@ export const StoreProvider = ({ children }) => {
       calculateShippingDetails,
       calculateShippingFee,
       placeOrder,
+      customerUser,
+      isCustomerModalOpen,
+      setIsCustomerModalOpen,
+      registerCustomer,
+      loginCustomer,
+      logoutCustomer,
+      saveCustomerProfile,
+      sendCustomerPasswordReset,
+      lookupOrderByIdAndPhone,
       adminOrders,
       ordersSyncStatus,
       isLoadingOrders,
@@ -1907,6 +2518,9 @@ export const StoreProvider = ({ children }) => {
       reconnectCloud,
       publishBackupToGitHub,
       migrateBase64ImagesToGitHub,
+      adminGithubToken,
+      adminGithubSyncStatus,
+      saveAdminGithubToken,
       showToast
     }}>
       {children}

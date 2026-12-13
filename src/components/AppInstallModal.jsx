@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Download, Smartphone, X, ExternalLink, CheckCircle, Share2, PlusSquare } from 'lucide-react';
+import { getSafeHttpUrl } from '../config/cloudConfig';
 import logoImg from '../assets/logo.png';
 
 export default function AppInstallModal({ isOpen, onClose, settings }) {
@@ -28,6 +29,8 @@ export default function AppInstallModal({ isOpen, onClose, settings }) {
 
   if (!isOpen) return null;
 
+  const safeApkUrl = getSafeHttpUrl(settings?.apkUrl);
+
   const handleInstallClick = async () => {
     if (deferredPrompt) {
       deferredPrompt.prompt();
@@ -36,8 +39,8 @@ export default function AppInstallModal({ isOpen, onClose, settings }) {
         setIsInstalled(true);
       }
       setDeferredPrompt(null);
-    } else if (settings?.apkUrl) {
-      window.open(settings.apkUrl, '_blank');
+    } else if (safeApkUrl) {
+      window.open(safeApkUrl, '_blank', 'noopener,noreferrer');
     }
   };
 
@@ -88,9 +91,9 @@ export default function AppInstallModal({ isOpen, onClose, settings }) {
               </button>
             )}
 
-            {settings?.apkUrl && (
+            {safeApkUrl && (
               <a
-                href={settings.apkUrl}
+                href={safeApkUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="btn btn-secondary"

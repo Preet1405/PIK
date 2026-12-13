@@ -53,7 +53,7 @@ export function InquiryForm({ settings, onOpenPage }) {
       `*Inquiry:* ${message.trim()}\n\n` +
       `(Submitted with consent to Privacy Policy & Terms)`;
 
-    window.open(`https://wa.me/${cleanNumber}?text=${encodeURIComponent(text)}`, '_blank');
+    window.open(`https://wa.me/${cleanNumber}?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
     showToast('✓ Opening WhatsApp to send your inquiry.');
     setName('');
     setPhone('');
@@ -261,18 +261,28 @@ export default function LegalAndInfoPages({ page, onBackToShop, onOpenPage }) {
                 <tbody>
                   <tr>
                     <td>Name &amp; Phone / WhatsApp</td>
-                    <td>Confirm orders, custom sizes, and delivery updates</td>
-                    <td>Until order completion &amp; support window</td>
+                    <td>Confirm prepaid orders, custom sizes, courier coordination &amp; delivery updates</td>
+                    <td>Until order fulfillment &amp; support window</td>
                   </tr>
                   <tr>
-                    <td>Delivery Address (when shared on order)</td>
-                    <td>Ship and deliver your bags &amp; covers</td>
+                    <td>Shipping Address &amp; Pincode</td>
+                    <td>Calculate distance/zone shipping rates and deliver your bags &amp; covers</td>
                     <td>As required for delivery &amp; invoicing</td>
                   </tr>
                   <tr>
-                    <td>Email (Optional)</td>
-                    <td>Respond to email inquiries or send invoices</td>
+                    <td>Email (Optional at Checkout / Required for Account)</td>
+                    <td>Send automated order confirmations, invoices, tracking updates &amp; password resets</td>
                     <td>Until you request deletion</td>
+                  </tr>
+                  <tr>
+                    <td>Optional Customer Account Profile</td>
+                    <td>Auto-fill saved address &amp; sync order history across devices (Guest checkout needs no account)</td>
+                    <td>While your account remains active</td>
+                  </tr>
+                  <tr>
+                    <td>Promotional Updates (Optional Opt-In)</td>
+                    <td>Share new launches or offers on WhatsApp/Email strictly if separately ticked</td>
+                    <td>Until you opt out or request deletion</td>
                   </tr>
                 </tbody>
               </table>
@@ -283,10 +293,11 @@ export default function LegalAndInfoPages({ page, onBackToShop, onOpenPage }) {
             <h2>2. Third-Party Services &amp; Embeds</h2>
             <p>{s.privacyThirdPartyNote}</p>
             <ul className="legal-list">
-              <li><strong>Firebase Realtime Database:</strong> Serves public product catalog details in real time.</li>
+              <li><strong>Firebase Authentication &amp; Realtime Database:</strong> Serves public catalog items, stores encrypted customer orders (accessible only to our authorized store Admin), stores zero-PII hashed order tracking statuses, and secures optional Customer Accounts.</li>
+              <li><strong>Automated Order Emails (EmailJS / Webhook, when active):</strong> Sends order confirmation &amp; dispatch emails strictly for orders you place.</li>
               <li><strong>Google Fonts:</strong> Loads typography for clean readability.</li>
               <li><strong>Google Maps Embed:</strong> Shows our fixed shop location pin in Borivali West, Mumbai.</li>
-              <li><strong>WhatsApp (`wa.me`):</strong> Opened only when you click an order or inquiry button.</li>
+              <li><strong>WhatsApp (`wa.me`):</strong> Opened only when you click an order confirmation or inquiry button.</li>
             </ul>
           </section>
 
@@ -347,6 +358,13 @@ export default function LegalAndInfoPages({ page, onBackToShop, onOpenPage }) {
             <section className="legal-section">
               <h2>6. Governing Law &amp; Jurisdiction</h2>
               <p>{s.termsLaw}</p>
+            </section>
+
+            <section className="legal-section">
+              <h2>7. Guest Checkout, Optional Accounts &amp; Tracking</h2>
+              <p>
+                You may place orders as a Guest without creating an account. If you create an optional Customer Account, you are responsible for keeping your password confidential. Order tracking lookup uses your Order ID and registered phone/account solely to display fulfillment status.
+              </p>
             </section>
           </div>
         </article>

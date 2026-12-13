@@ -1,7 +1,7 @@
 import { useState, useContext } from 'react';
 import { StoreContext } from '../context/storeContextValue';
 import { DEFAULT_SETTINGS } from '../context/storeDefaults';
-import { DEFAULT_FIREBASE_DB_URL, DEFAULT_FIREBASE_WEB_API_KEY, getFirebaseWebApiKey, GITHUB_REPO, GITHUB_BRANCH } from '../config/cloudConfig';
+import { DEFAULT_FIREBASE_DB_URL, DEFAULT_FIREBASE_WEB_API_KEY, getFirebaseWebApiKey, GITHUB_REPO, GITHUB_BRANCH, buildFirebaseRulesJson } from '../config/cloudConfig';
 import {
   Package,
   FolderPlus,
@@ -20,7 +20,10 @@ import {
   Star,
   Search,
   FileText,
-  ClipboardList
+  ClipboardList,
+  Copy,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import AdminOrdersTab from '../components/AdminOrdersTab';
 
@@ -47,6 +50,9 @@ export default function AdminDashboard() {
     reconnectCloud,
     publishBackupToGitHub,
     migrateBase64ImagesToGitHub,
+    adminGithubToken,
+    adminGithubSyncStatus,
+    saveAdminGithubToken,
     showToast,
     isSyncing,
     base64ImageCount,
@@ -59,6 +65,8 @@ export default function AdminDashboard() {
   const [adminEmailInput, setAdminEmailInput] = useState(() => adminEmail || '');
   const [passcode, setPasscode] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [rulesMismatchUid, setRulesMismatchUid] = useState('');
+  const [copiedRules, setCopiedRules] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [newLocalPasscode, setNewLocalPasscode] = useState('');
 
@@ -80,8 +88,12 @@ export default function AdminDashboard() {
   // Saving state to prevent overlapping CRUD operations
   const [isSaving, setIsSaving] = useState(false);
 
-  // GitHub image token (local device only)
-  const [githubToken, setGithubToken] = useState(() => localStorage.getItem('pik_gh_token') || '');
+  // GitHub image token (localStorage + Admin-only Firebase /adminSecrets cloud backup)
+  const [githubTokenDraft, setGithubTokenDraft] = useState(null);
+  const githubToken = githubTokenDraft !== null ? githubTokenDraft : (adminGithubToken || '');
+  const [showGithubToken, setShowGithubToken] = useState(false);
+  const [githubVerifyInfo, setGithubVerifyInfo] = useState(null);
+  const [isVerifyingGithub, setIsVerifyingGithub] = useState(false);
 
   // Optional local override for Firebase RTDB URL & Web API Key
   const [firebaseUrlInput, setFirebaseUrlInput] = useState(
@@ -117,7 +129,7 @@ export default function AdminDashboard() {
             {
               method: 'PUT',
               headers: {
-                Authorization: `token ${token}`,
+                Authorization: `Bearer ${token}`,
                 'Content-Type': 'application/json',
                 Accept: 'application/vnd.github.v3+json'
               },
@@ -207,7 +219,7 @@ export default function AdminDashboard() {
     if (files.length === 0) return;
     e.target.value = '';
 
-    const token = localStorage.getItem('pik_gh_token') || '';
+    const token = (githubToken || adminGithubToken || localStorage.getItem('pik_gh_token') || '').trim();
     setIsUploadingImages(true);
     const addedUrls = [];
     let githubWarned = false;
@@ -348,6 +360,8 @@ export default function AdminDashboard() {
     e.preventDefault();
     setIsLoggingIn(true);
     setLoginError('');
+    setRulesMismatchUid('');
+    setCopiedRules(false);
     try {
       const usingFirebaseAuth = Boolean(getFirebaseWebApiKey());
       const res = usingFirebaseAuth
@@ -358,10 +372,24 @@ export default function AdminDashboard() {
         setPasscode('');
         syncSettingsFormFromContext();
       } else {
+        if (res?.rulesUidMismatch && res?.uid) {
+          setRulesMismatchUid(res.uid);
+        }
         setLoginError(res?.error || 'Invalid credentials. Please try again.');
       }
     } finally {
       setIsLoggingIn(false);
+    }
+  };
+
+  const handleCopyMismatchRules = async () => {
+    const json = buildFirebaseRulesJson(rulesMismatchUid);
+    try {
+      await navigator.clipboard.writeText(json);
+      setCopiedRules(true);
+      showToast('Exact Firebase Rules copied! Paste them into Firebase Console -> Realtime Database -> Rules -> Publish.');
+    } catch {
+      showToast('Select the rules box below and copy manually.');
     }
   };
 
@@ -563,6 +591,9 @@ export default function AdminDashboard() {
       }
       reconnectCloud();
 
+      await saveAdminGithubToken(githubToken);
+      setGithubTokenDraft(null);
+
       if (newLocalPasscode.trim()) {
         const updatedPass = await updateLocalPasscode(newLocalPasscode);
         if (!updatedPass) {
@@ -600,6 +631,79 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleVerifyAndSyncGithubToken = async () => {
+    const cleanToken = (githubToken || '').trim();
+    if (!cleanToken) {
+      setGithubVerifyInfo({ ok: false, msg: 'Paste your GitHub Personal Access Token first.' });
+      return;
+    }
+    setIsVerifyingGithub(true);
+    setGithubVerifyInfo(null);
+    try {
+      const ghRes = await fetch(`https://api.github.com/repos/${GITHUB_REPO}`, {
+        headers: {
+          Authorization: `Bearer ${cleanToken}`,
+          Accept: 'application/vnd.github.v3+json'
+        }
+      });
+      if (ghRes.status === 401) {
+        setGithubVerifyInfo({
+          ok: false,
+          msg: 'GitHub rejected this token (401 Bad credentials). It has expired or was auto-revoked by GitHub. Create a new token with Expiration = "No expiration" and never commit/share it in code or screenshots.'
+        });
+        return;
+      }
+      if (!ghRes.ok) {
+        setGithubVerifyInfo({
+          ok: false,
+          msg: `GitHub returned HTTP ${ghRes.status}. Verify the token has "repo" scope for ${GITHUB_REPO}.`
+        });
+        return;
+      }
+      const repoInfo = await ghRes.json().catch(() => ({}));
+      if (repoInfo?.permissions && repoInfo.permissions.push === false) {
+        setGithubVerifyInfo({
+          ok: false,
+          msg: 'Token can read the repo, but does NOT have write ("repo" / Contents: Read & Write) permission.'
+        });
+        return;
+      }
+      const expiryHeader = ghRes.headers.get('github-authentication-token-expiration');
+      const syncRes = await saveAdminGithubToken(cleanToken);
+      setGithubTokenDraft(null);
+      const expiryText = expiryHeader
+        ? `Expires: ${expiryHeader}`
+        : 'No expiration date detected (recommended)';
+
+      if (syncRes.cloudSynced) {
+        setGithubVerifyInfo({
+          ok: true,
+          msg: `Token verified & synced to your Admin Cloud! (${expiryText}). It will automatically restore on all your devices even if Safari clears local cache.`
+        });
+        showToast('GitHub Token verified and synced across your Admin devices!');
+      } else if (syncRes.reason === 'rules_needed') {
+        setGithubVerifyInfo({
+          ok: true,
+          rulesNeeded: true,
+          msg: `Token is valid on GitHub (${expiryText}) and saved on this device, but Firebase Rules need "adminSecrets" to sync it across devices.`
+        });
+      } else {
+        setGithubVerifyInfo({
+          ok: true,
+          msg: `Token verified on GitHub (${expiryText}) and saved locally on this device.`
+        });
+      }
+    } catch {
+      await saveAdminGithubToken(cleanToken);
+      setGithubVerifyInfo({
+        ok: false,
+        msg: 'Network error while reaching GitHub API. Token saved locally.'
+      });
+    } finally {
+      setIsVerifyingGithub(false);
+    }
+  };
+
   const filteredAdminProducts = products.filter((prod) => {
     const matchesCat = adminCategoryFilter === 'All' || prod.category === adminCategoryFilter;
     const q = adminSearch.trim().toLowerCase();
@@ -623,6 +727,30 @@ export default function AdminDashboard() {
           <h2 className="admin-login-title">Admin Access</h2>
           <form onSubmit={handleLogin}>
             {loginError && <div className="alert-error">{loginError}</div>}
+            {rulesMismatchUid && (
+              <div style={{ background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: '10px', padding: '0.85rem', marginBottom: '1rem', fontSize: '0.82rem', color: '#78350f' }}>
+                <div style={{ fontWeight: 600, marginBottom: '0.35rem' }}>
+                  Verified Firebase Admin UID (exact copy):
+                </div>
+                <code style={{ display: 'block', background: '#fef3c7', padding: '0.4rem 0.55rem', borderRadius: '6px', wordBreak: 'break-all', fontWeight: 700, marginBottom: '0.5rem' }}>
+                  {rulesMismatchUid}
+                </code>
+                <p style={{ marginBottom: '0.5rem', lineHeight: 1.4 }}>
+                  Click below to copy complete Firebase Rules with your exact UID, paste into Firebase Console → Realtime Database → Rules → Publish, then click Login again.
+                </p>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={handleCopyMismatchRules}
+                  style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem', marginBottom: '0.5rem' }}
+                >
+                  <Copy size={14} /> {copiedRules ? 'Copied Exact Firebase Rules!' : 'Copy Exact Firebase Rules'}
+                </button>
+                <pre style={{ background: '#1f2937', color: '#f9fafb', padding: '0.6rem', borderRadius: '6px', fontSize: '0.7rem', overflowX: 'auto', maxHeight: '160px', margin: 0 }}>
+                  {buildFirebaseRulesJson(rulesMismatchUid)}
+                </pre>
+              </div>
+            )}
             {usingFirebaseAuth && (
               <div className="form-group">
                 <label className="form-label" htmlFor="admin-email">Admin Email</label>
@@ -1685,6 +1813,69 @@ export default function AdminDashboard() {
                   />
                 </div>
 
+                {/* Home Banner Text (Hero Section) */}
+                <div style={{ borderTop: '1px solid var(--border-color)', marginTop: '1.5rem', paddingTop: '1.5rem', marginBottom: '1.5rem' }}>
+                  <h4 style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--accent-gold)', marginBottom: '0.85rem' }}>
+                    Home Banner Text (Top Hero Card)
+                  </h4>
+
+                  <div className="form-group">
+                    <label className="form-label">Banner Heading (leave blank to use Store Brand Name)</label>
+                    <input
+                      type="text"
+                      value={settingsForm.heroTitle || ''}
+                      onChange={(e) => setSettingsForm({ ...settingsForm, heroTitle: e.target.value })}
+                      placeholder={settingsForm.storeName || 'SACHIN NOVELTY'}
+                      className="form-control"
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label">Banner Subtitle (Gold Line)</label>
+                    <input
+                      type="text"
+                      value={settingsForm.heroSubtitle ?? ''}
+                      onChange={(e) => setSettingsForm({ ...settingsForm, heroSubtitle: e.target.value })}
+                      placeholder={DEFAULT_SETTINGS.heroSubtitle}
+                      className="form-control"
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label className="form-label">Banner Description</label>
+                    <textarea
+                      value={settingsForm.heroDescription ?? ''}
+                      onChange={(e) => setSettingsForm({ ...settingsForm, heroDescription: e.target.value })}
+                      placeholder={DEFAULT_SETTINGS.heroDescription}
+                      className="form-control"
+                      style={{ minHeight: '80px' }}
+                    />
+                  </div>
+
+                  <div className="form-two-col">
+                    <div className="form-group">
+                      <label className="form-label">Main Button Label</label>
+                      <input
+                        type="text"
+                        value={settingsForm.heroCtaText ?? ''}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, heroCtaText: e.target.value })}
+                        placeholder={DEFAULT_SETTINGS.heroCtaText}
+                        className="form-control"
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">App Button Label</label>
+                      <input
+                        type="text"
+                        value={settingsForm.heroAppBtnText ?? ''}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, heroAppBtnText: e.target.value })}
+                        placeholder={DEFAULT_SETTINGS.heroAppBtnText}
+                        className="form-control"
+                      />
+                    </div>
+                  </div>
+                </div>
+
                 <div className="form-group">
                   <label className="form-label" style={{ color: 'var(--accent-coral)' }}>Custom Hosted Android APK URL (Optional)</label>
                   <input
@@ -2009,28 +2200,99 @@ export default function AdminDashboard() {
                   <label className="form-label" style={{ color: 'var(--accent-coral)', fontSize: '0.95rem' }}>
                     GitHub Image Token — Crystal-Clear Photos &amp; Repo Backup
                   </label>
-                  <input
-                    type="password"
-                    value={githubToken}
-                    onChange={(e) => {
-                      const val = e.target.value.trim();
-                      setGithubToken(val);
-                      localStorage.setItem('pik_gh_token', val);
-                    }}
-                    placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
-                    className="form-control"
-                  />
+                  <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                    <input
+                      type={showGithubToken ? 'text' : 'password'}
+                      name="pik-gh-pat-secret"
+                      autoComplete="new-password"
+                      data-lpignore="true"
+                      value={githubToken}
+                      onChange={(e) => {
+                        const val = e.target.value.trim();
+                        setGithubTokenDraft(val);
+                        setGithubVerifyInfo(null);
+                        if (val) {
+                          localStorage.setItem('pik_gh_token', val);
+                        } else {
+                          localStorage.removeItem('pik_gh_token');
+                        }
+                      }}
+                      placeholder="ghp_xxxxxxxxxxxxxxxxxxxx"
+                      className="form-control"
+                      style={{ flex: 1 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => setShowGithubToken((v) => !v)}
+                      title={showGithubToken ? 'Hide token' : 'Show token'}
+                      style={{ padding: '0.65rem 0.75rem' }}
+                    >
+                      {showGithubToken ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.6rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={handleVerifyAndSyncGithubToken}
+                      disabled={isVerifyingGithub}
+                      style={{ fontSize: '0.82rem' }}
+                    >
+                      <RefreshCw size={14} className={isVerifyingGithub ? 'animate-spin' : ''} />
+                      <span>{isVerifyingGithub ? 'Checking...' : 'Verify & Sync Across Devices'}</span>
+                    </button>
+                    {adminGithubSyncStatus === 'synced' && (
+                      <span style={{ fontSize: '0.78rem', color: 'var(--accent-whatsapp)', fontWeight: 600 }}>
+                        ✓ Synced to Admin Cloud
+                      </span>
+                    )}
+                    {adminGithubSyncStatus === 'rules_needed' && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ fontSize: '0.76rem', color: '#b45309', borderColor: '#f59e0b' }}
+                        onClick={async () => {
+                          const rulesText = buildFirebaseRulesJson(sessionStorage.getItem('pik_fb_uid') || '');
+                          try {
+                            await navigator.clipboard.writeText(rulesText);
+                            showToast('Complete Firebase Rules (with adminSecrets) copied! Paste in Firebase Console -> Rules -> Publish.');
+                          } catch {
+                            showToast('Failed to copy.');
+                          }
+                        }}
+                      >
+                        <Copy size={13} /> Copy Rules to Sync Token Across Devices
+                      </button>
+                    )}
+                  </div>
+                  {githubVerifyInfo && (
+                    <div
+                      style={{
+                        marginTop: '0.6rem',
+                        padding: '0.75rem 0.9rem',
+                        borderRadius: '8px',
+                        fontSize: '0.8rem',
+                        lineHeight: 1.5,
+                        background: githubVerifyInfo.ok ? '#ecfdf5' : '#fef2f2',
+                        border: `1px solid ${githubVerifyInfo.ok ? '#10b981' : '#ef4444'}`,
+                        color: githubVerifyInfo.ok ? '#065f46' : '#991b1b'
+                      }}
+                    >
+                      {githubVerifyInfo.msg}
+                    </div>
+                  )}
                   <div style={{ marginTop: '0.75rem', padding: '0.875rem 1rem', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', fontSize: '0.78rem', color: 'var(--text-muted)', lineHeight: '1.65' }}>
                     {githubToken ? (
                       <span style={{ color: 'var(--accent-whatsapp)' }}>
-                        Token active — new image uploads will be stored at <strong>100% original quality</strong> on GitHub.
+                        Token active — new image uploads will be stored at <strong>100% original quality</strong> on GitHub. Always choose <strong>No expiration</strong> on GitHub and click <strong>Verify &amp; Sync Across Devices</strong> so it stays saved across phones and browsers.
                       </span>
                     ) : (
                       <>
-                        <strong style={{ color: 'var(--text-secondary)' }}>Optional setup for full-resolution GitHub image hosting:</strong><br />
-                        1. Open <strong>github.com/settings/tokens</strong><br />
-                        2. Generate a token with <strong>repo</strong> scope<br />
-                        3. Paste it above.
+                        <strong style={{ color: 'var(--text-secondary)' }}>Setup for permanent full-resolution GitHub image hosting:</strong><br />
+                        1. Open <strong>github.com/settings/tokens</strong> → <strong>Tokens (classic)</strong><br />
+                        2. Set <strong>Expiration = No expiration</strong> and check <strong>repo</strong> scope<br />
+                        3. Paste it above and click <strong>Verify &amp; Sync Across Devices</strong>.
                       </>
                     )}
                   </div>

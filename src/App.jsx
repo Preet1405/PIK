@@ -8,6 +8,7 @@ import CartDrawer from './components/CartDrawer';
 import WishlistDrawer from './components/WishlistDrawer';
 import OrdersDrawer from './components/OrdersDrawer';
 import CheckoutModal from './components/CheckoutModal';
+import CustomerAuthModal from './components/CustomerAuthModal';
 
 const VALID_PAGES = new Set([
   'about',
@@ -133,6 +134,7 @@ function AppContent() {
       <WishlistDrawer />
       <OrdersDrawer />
       <CheckoutModal />
+      <CustomerAuthModal />
     </div>
   );
 }
