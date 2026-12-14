@@ -1,4 +1,4 @@
-// Global Real-Time Cloud Sync & Firebase Auth configuration
+// Global Real-Time Cloud Sync & Firebase Auth configuration (PIK Storefront)
 export const DEFAULT_FIREBASE_DB_URL = (
   import.meta.env.VITE_FIREBASE_DB_URL ||
   'https://pik-bags-and-covers-default-rtdb.asia-southeast1.firebasedatabase.app'
