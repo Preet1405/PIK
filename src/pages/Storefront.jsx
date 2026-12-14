@@ -503,7 +503,7 @@ export default function Storefront({
                 <div className="contact-card-icon-wrap" style={{ background: 'rgba(128, 44, 92, 0.1)', color: 'var(--accent-gold)' }}>
                   <MapPin size={24} />
                 </div>
-                <span className="contact-card-title">Our Store &amp; Pickup Counter</span>
+                <span className="contact-card-title">Our Store Location</span>
                 <span className="contact-card-value" style={{ fontSize: '0.8rem', textAlign: 'center' }}>
                   {settings.businessAddress || 'Avishkar Towers, Borivali West, Mumbai'}
                 </span>

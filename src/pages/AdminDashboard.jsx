@@ -1896,26 +1896,26 @@ export default function AdminDashboard() {
 
                   <div className="form-two-col">
                     <div className="form-group">
-                      <label className="form-label">Shop UPI ID (Optional)</label>
+                      <label className="form-label">Razorpay Key ID (Recommended — Auto-Confirms Payment)</label>
                       <input
                         type="text"
-                        value={settingsForm.upiId || ''}
-                        onChange={(e) => setSettingsForm({ ...settingsForm, upiId: e.target.value })}
-                        placeholder="e.g. sachinnovelty@okicici"
+                        value={settingsForm.razorpayKeyId || ''}
+                        onChange={(e) => setSettingsForm({ ...settingsForm, razorpayKeyId: e.target.value })}
+                        placeholder="rzp_live_xxxxxxxxxxxxxx"
                         className="form-control"
                       />
-                      <p className="form-hint">Displayed on Checkout &amp; WhatsApp confirmation for direct UPI payments.</p>
+                      <p className="form-hint">From Razorpay Dashboard → Account &amp; Settings → API Keys (Key ID only — never paste Key Secret). Opens Razorpay popup on Checkout and auto-confirms orders immediately on payment.</p>
                     </div>
                     <div className="form-group">
-                      <label className="form-label">Online Payment Link URL (Optional)</label>
+                      <label className="form-label">Razorpay Payment Link URL (Fallback / Redirect)</label>
                       <input
                         type="url"
                         value={settingsForm.paymentLinkUrl || ''}
                         onChange={(e) => setSettingsForm({ ...settingsForm, paymentLinkUrl: e.target.value })}
-                        placeholder="https://rzp.io/l/..."
+                        placeholder="https://rzp.io/l/... or https://razorpay.me/@..."
                         className="form-control"
                       />
-                      <p className="form-hint">Optional Razorpay / Cashfree / UPI payment page link.</p>
+                      <p className="form-hint">Used when Razorpay Key ID is blank. Checkout exclusively uses Razorpay (No COD).</p>
                     </div>
                   </div>
 
@@ -2002,14 +2002,6 @@ export default function AdminDashboard() {
                   </div>
 
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '1.25rem', marginBottom: '1.25rem' }}>
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.88rem', cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={settingsForm.enablePickup !== false}
-                        onChange={(e) => setSettingsForm({ ...settingsForm, enablePickup: e.target.checked })}
-                      />
-                      <span>Allow Borivali West Store Pickup (Free)</span>
-                    </label>
                     <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.88rem', cursor: 'pointer' }}>
                       <input
                         type="checkbox"

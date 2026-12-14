@@ -46,7 +46,7 @@ export const DEFAULT_SETTINGS = {
   grievanceOfficerName: 'Sachin Novelty Grievance Desk',
   grievanceOfficerHours: 'Mon – Sat, 10:00 AM – 7:00 PM IST',
   grievanceSlaNote: 'In accordance with the Information Technology Act, 2000 and Consumer Protection (E-Commerce) Rules, 2020, we acknowledge complaints within 48 hours and work to resolve them promptly.',
-  shippingNote: 'Pan-India & international delivery available. Shipping charges are calculated automatically based on your delivery address/pincode at checkout (Free Store Pickup in Borivali West, Mumbai).',
+  shippingNote: 'Pan-India & international delivery available. Shipping charges are calculated automatically based on your delivery address/pincode at checkout.',
   gstNote: 'Transparent pricing with zero hidden charges.',
 
   // Editable About Us copy
@@ -57,8 +57,8 @@ export const DEFAULT_SETTINGS = {
   // Editable Pricing & Shipping copy
   pricingProductNote: 'Every item in our catalog displays its current price upfront. No extra packaging or platform surcharges are added without your confirmation.',
   pricingBulkNote: 'Looking for bulk wedding gifting, custom dimensions, or shop wholesale quantities? Contact us via our Inquiry Form or WhatsApp for a written quote before ordering.',
-  pricingShippingDetails: 'We ship across India and internationally from Borivali West, Mumbai. Delivery charges are automatically calculated at checkout as soon as you enter your shipping address & pincode (Free for Borivali West store pickup).',
-  pricingPaymentNote: 'Prepaid orders only (UPI, GPay/PhonePe, Bank Transfer, or verified online payment links). Cash on Delivery (COD) is not available.',
+  pricingShippingDetails: 'We ship across India and internationally from Borivali West, Mumbai. Delivery charges are automatically calculated at checkout as soon as you enter your shipping address & pincode.',
+  pricingPaymentNote: 'Prepaid orders only via Razorpay (UPI, GPay/PhonePe, Cards, NetBanking & Wallets). Cash on Delivery (COD) is not available.',
 
   // Editable Privacy Policy copy
   privacyIntro: 'We follow the Digital Personal Data Protection (DPDP) Act, 2023. You can browse our catalog and shop as a Guest without creating an account. When you place an online order, submit an inquiry, or create an optional customer account, we collect only details strictly necessary to verify prepaid payments, calculate delivery charges, ship your order, and provide order tracking.',
@@ -68,7 +68,7 @@ export const DEFAULT_SETTINGS = {
 
   // Editable Terms & Conditions copy
   termsAcceptance: 'By accessing sachinnov.com, creating an optional customer account, or placing an order as a guest or signed-in customer, you agree to these Terms & Conditions and our Privacy Policy.',
-  termsPricing: 'All listed product prices are shown clearly with zero hidden charges. Shipping charges are automatically calculated at checkout by delivery distance (Mumbai local courier from Borivali West 400092) or regional/international zones (Store Pickup is free). Orders are prepaid only (UPI, Bank Transfer, or verified payment links); Cash on Delivery (COD) is not available.',
+  termsPricing: 'All listed product prices are shown clearly with zero hidden charges. Shipping charges are automatically calculated at checkout by delivery distance (Mumbai local courier from Borivali West 400092) or regional/international zones. Orders are accepted strictly via Razorpay prepaid online payment; Cash on Delivery (COD) is not available and orders are confirmed only after payment verification.',
   termsProducts: 'We display actual product photos and accurate descriptions. Slight colour variations may occur due to screen calibration or lighting.',
   termsNoRefund: 'All confirmed orders are final. We do not offer monetary or cash refunds once an order is confirmed. If an item arrives damaged or incorrect, contact us within 7 days of delivery with an unboxing photo/video for replacement assistance.',
   termsLaw: 'These terms are governed by the laws of India, including the Consumer Protection Act, 2019 and Information Technology Act, 2000. Any disputes shall be subject to the exclusive jurisdiction of courts in Mumbai, Maharashtra.',
@@ -81,6 +81,7 @@ export const DEFAULT_SETTINGS = {
   showHoverZoom: true,
 
   // E-Commerce Checkout, Distance-Based Mumbai & Zone Shipping Settings
+  razorpayKeyId: '',
   upiId: '',
   paymentLinkUrl: '',
   localBaseShippingFee: 30,
@@ -90,7 +91,7 @@ export const DEFAULT_SETTINGS = {
   indiaShippingFee: 130,
   internationalShippingFee: 1200,
   freeShippingAbove: 0,
-  enablePickup: true,
+  enablePickup: false,
   showQuickWhatsappOrder: true,
   emailjsServiceId: '',
   emailjsTemplateId: '',

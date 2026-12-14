@@ -135,15 +135,35 @@ const computeTrackingKey = async (orderId, phone) => {
 };
 
 // Strip all PII (name, phone, email, address) from public /orderTracking status snapshots
-const buildTrackingSnapshot = (order) => ({
-  orderId: order.orderId,
-  status: order.status || 'Pending',
-  courierName: order.courierName || '',
-  trackingNumber: order.trackingNumber || '',
-  adminNote: order.adminNote || '',
-  deliveryType: order.deliveryType || 'courier',
-  updatedAt: order.updatedAt || order.createdAt || new Date().toISOString()
-});
+const buildTrackingSnapshot = (order) => {
+  const isPaid =
+    order.paymentStatus === 'Paid' ||
+    ['Confirmed', 'Packed', 'Shipped', 'Delivered'].includes(order.status);
+  return {
+    orderId: order.orderId,
+    status: order.status || 'Pending',
+    paymentStatus: isPaid ? 'Paid' : 'Pending',
+    paymentMethod: order.paymentMethod || 'Razorpay Online Payment',
+    paymentRef: order.paymentRef || '',
+    paidAmount: isPaid ? (Number(order.paidAmount ?? order.total) || 0) : 0,
+    total: Number(order.total) || 0,
+    currency: order.currency || '₹',
+    items: Array.isArray(order.items)
+      ? order.items.map((it) => ({
+          productId: it.productId || '',
+          name: it.name || '',
+          imageUrl: typeof it.imageUrl === 'string' && !it.imageUrl.startsWith('data:') ? it.imageUrl : '',
+          quantity: Number(it.quantity) || 1,
+          lineTotal: Number(it.lineTotal) || 0
+        }))
+      : [],
+    courierName: order.courierName || '',
+    trackingNumber: order.trackingNumber || '',
+    adminNote: order.adminNote || '',
+    deliveryType: order.deliveryType || 'courier',
+    updatedAt: order.updatedAt || order.createdAt || new Date().toISOString()
+  };
+};
 
 export const StoreProvider = ({ children }) => {
   const [categories, setCategories] = useState(() => {
@@ -214,6 +234,7 @@ export const StoreProvider = ({ children }) => {
   const [isOrdersOpen, setIsOrdersOpen] = useState(false);
   const [checkoutItems, setCheckoutItems] = useState(null);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
+  const [razorpayCallbackOrder, setRazorpayCallbackOrder] = useState(null);
 
   // Optional Customer Account State (isolated from Admin sessionStorage)
   const [customerUser, setCustomerUser] = useState(() => {
@@ -1350,6 +1371,7 @@ export const StoreProvider = ({ children }) => {
   const closeCheckout = useCallback(() => {
     setIsCheckoutOpen(false);
     setCheckoutItems(null);
+    setRazorpayCallbackOrder(null);
   }, []);
 
   const buyNowProduct = useCallback(
@@ -1370,17 +1392,10 @@ export const StoreProvider = ({ children }) => {
   );
 
   // Automatic Address-Based Shipping Zone Calculator
-  const calculateShippingDetails = useCallback((subtotalAmount, deliveryType = 'courier', customer = null) => {
+  const calculateShippingDetails = useCallback((subtotalAmount, _deliveryType = 'courier', customer = null) => {
+    void _deliveryType;
     const sets = settingsRef.current || DEFAULT_SETTINGS;
     const currency = sets.currency || '₹';
-    if (deliveryType === 'pickup') {
-      return {
-        fee: 0,
-        zone: 'Store Pickup',
-        label: 'Free (Borivali West Pickup)',
-        ready: true
-      };
-    }
 
     const freeAbove = Number(sets.freeShippingAbove) || 0;
     const country = (customer?.country || 'India').trim().toLowerCase();
@@ -1481,15 +1496,24 @@ export const StoreProvider = ({ children }) => {
             ? 'Free Delivery'
             : `${c}${Number(order.shippingAmount).toLocaleString()} (${order.shippingZone || 'Courier'})`;
 
+    const isPaid =
+      order.paymentStatus === 'Paid' ||
+      ['Confirmed', 'Packed', 'Shipped', 'Delivered'].includes(order.status);
+    const payLabel = isPaid
+      ? `Payment Done (${c}${(Number(order.paidAmount ?? order.total) || 0).toLocaleString()} via ${order.paymentMethod || 'Razorpay'})`
+      : `Payment Pending Verification (${c}${(Number(order.total) || 0).toLocaleString()} via ${order.paymentMethod || 'Razorpay'})`;
+
     return (
       `🛍️ *ORDER — ${(settingsRef.current.storeName || 'SACHIN NOVELTY').trim()}*\n` +
       `*Order ID:* ${order.orderId}\n` +
-      `*Status:* ${order.status || 'Pending Confirmation'}\n\n` +
+      `*Status:* ${order.status || 'Pending'}\n` +
+      `*Payment:* ${payLabel}\n` +
+      (order.paymentRef ? `*Razorpay Ref:* ${order.paymentRef}\n\n` : `\n`) +
       `*Items Ordered:*\n${itemLines}\n\n` +
       `*Items Subtotal:* ${c}${(Number(order.subtotal) || 0).toLocaleString()}\n` +
       `*Shipping Charge:* ${shippingText}\n` +
       `*Grand Total:* ${c}${(Number(order.total) || 0).toLocaleString()}\n` +
-      `*Payment Method:* ${order.paymentMethod} (Prepaid Only • No COD)\n\n` +
+      `*Payment Method:* ${order.paymentMethod || 'Razorpay Online Payment'} (Prepaid Only • No COD)\n\n` +
       `*Customer Details:*\n` +
       `Name: ${order.customer?.fullName || ''}\n` +
       `Phone/WhatsApp: ${order.customer?.phone || ''}\n` +
@@ -1514,6 +1538,13 @@ export const StoreProvider = ({ children }) => {
         ? 'Store Pickup (Borivali West, Mumbai) — Free'
         : `${c}${(Number(order.shippingAmount) || 0).toLocaleString()} (${order.shippingZone || 'Courier'})`;
 
+    const isPaid =
+      order.paymentStatus === 'Paid' ||
+      ['Confirmed', 'Packed', 'Shipped', 'Delivered'].includes(order.status);
+    const payStatusLine = isPaid
+      ? `*Payment Status:* Payment Done (${c}${(Number(order.paidAmount ?? order.total) || 0).toLocaleString()} via ${order.paymentMethod || 'Razorpay'})`
+      : `*Payment Status:* Pending Verification (${c}${(Number(order.total) || 0).toLocaleString()})`;
+
     return (
       `✅ *ORDER ${String(order.status || 'CONFIRMED').toUpperCase()} — ${(settingsRef.current.storeName || 'SACHIN NOVELTY').trim()}*\n\n` +
       `Hello ${order.customer?.fullName || 'Customer'},\n` +
@@ -1522,7 +1553,8 @@ export const StoreProvider = ({ children }) => {
       `*Subtotal:* ${c}${(Number(order.subtotal) || 0).toLocaleString()}\n` +
       `*Shipping:* ${shippingLine}\n` +
       `*Total Amount:* ${c}${(Number(order.total) || 0).toLocaleString()}\n` +
-      (settingsRef.current.upiId ? `*Official Shop UPI ID:* ${settingsRef.current.upiId}\n` : '') +
+      `${payStatusLine}\n` +
+      (order.paymentRef ? `*Razorpay Ref:* ${order.paymentRef}\n` : '') +
       (order.trackingNumber ? `*Tracking Info:* ${order.courierName ? `${order.courierName} — ` : ''}${order.trackingNumber}\n` : '') +
       (order.adminNote ? `*Shop Note:* ${order.adminNote}\n` : '') +
       `\nFor any assistance, reply here or call ${settingsRef.current.whatsappNumber || '9869468143'}. Thank you!`
@@ -1905,9 +1937,16 @@ export const StoreProvider = ({ children }) => {
         ? {
             ...localMatch,
             status: remoteStatus.status || localMatch.status,
+            paymentStatus: remoteStatus.paymentStatus || localMatch.paymentStatus,
+            paymentMethod: remoteStatus.paymentMethod || localMatch.paymentMethod,
+            paymentRef: remoteStatus.paymentRef ?? localMatch.paymentRef,
+            paidAmount: remoteStatus.paidAmount ?? localMatch.paidAmount,
+            total: remoteStatus.total || localMatch.total,
+            currency: remoteStatus.currency || localMatch.currency,
             courierName: remoteStatus.courierName ?? localMatch.courierName,
             trackingNumber: remoteStatus.trackingNumber ?? localMatch.trackingNumber,
             adminNote: remoteStatus.adminNote ?? localMatch.adminNote,
+            items: (localMatch.items?.length ? localMatch.items : remoteStatus.items) || [],
             updatedAt: remoteStatus.updatedAt || localMatch.updatedAt
           }
         : {
@@ -1915,13 +1954,17 @@ export const StoreProvider = ({ children }) => {
             createdAt: remoteStatus.updatedAt || new Date().toISOString(),
             updatedAt: remoteStatus.updatedAt || new Date().toISOString(),
             status: remoteStatus.status || 'Pending',
+            paymentStatus: remoteStatus.paymentStatus || 'Pending',
+            paymentMethod: remoteStatus.paymentMethod || 'Razorpay Online Payment',
+            paymentRef: remoteStatus.paymentRef || '',
+            paidAmount: Number(remoteStatus.paidAmount) || 0,
             courierName: remoteStatus.courierName || '',
             trackingNumber: remoteStatus.trackingNumber || '',
             adminNote: remoteStatus.adminNote || '',
             deliveryType: remoteStatus.deliveryType || 'courier',
-            items: [],
-            total: 0,
-            currency: settingsRef.current.currency || '₹',
+            items: Array.isArray(remoteStatus.items) ? remoteStatus.items : [],
+            total: Number(remoteStatus.total) || 0,
+            currency: remoteStatus.currency || settingsRef.current.currency || '₹',
             customer: { phone: phoneInput.trim(), city: 'Verified Lookup' }
           };
 
@@ -1938,7 +1981,18 @@ export const StoreProvider = ({ children }) => {
   }, []);
 
   const placeOrder = useCallback(
-    async ({ items, customer, deliveryType, paymentMethod, orderNote, promoOptIn = false, usedCart }) => {
+    async ({
+      items,
+      customer,
+      deliveryType,
+      paymentMethod,
+      paymentStatus = 'Pending',
+      paymentRef = '',
+      autoConfirm = false,
+      orderNote,
+      promoOptIn = false,
+      usedCart
+    }) => {
       const currency = settingsRef.current.currency || '₹';
       const normalizedItems = items.map((item) => ({
         productId: item.product.id,
@@ -1954,6 +2008,8 @@ export const StoreProvider = ({ children }) => {
       const shippingDetails = calculateShippingDetails(subtotal, deliveryType, customer);
       const shippingAmount = shippingDetails.ready ? shippingDetails.fee : 0;
       const total = subtotal + shippingAmount;
+      const cleanRef = (paymentRef || '').trim();
+      const isVerifiedPaid = Boolean(autoConfirm && paymentStatus === 'Paid' && cleanRef);
 
       const activeAccount = customerUserRef.current;
       const now = new Date();
@@ -1972,13 +2028,17 @@ export const StoreProvider = ({ children }) => {
         shippingLabel: shippingDetails.label,
         total,
         deliveryType,
-        paymentMethod,
+        paymentMethod: paymentMethod || 'Razorpay Online Payment',
+        paymentStatus: isVerifiedPaid ? 'Paid' : 'Pending',
+        paymentRef: cleanRef,
+        paidAmount: isVerifiedPaid ? total : 0,
+        paidAt: isVerifiedPaid ? now.toISOString() : '',
         orderNote: (orderNote || '').trim(),
         customer,
         customerUid: activeAccount?.uid || '',
         customerType: activeAccount?.uid ? 'Account' : 'Guest',
         promoOptIn: Boolean(promoOptIn),
-        status: 'Pending',
+        status: isVerifiedPaid ? 'Confirmed' : 'Pending',
         trackingNumber: '',
         courierName: '',
         adminNote: '',
@@ -2038,13 +2098,15 @@ export const StoreProvider = ({ children }) => {
       }
 
       // Fire automated customer email receipt (if EmailJS configured) + optional webhook
-      const emailRes = await triggerAutomatedEmail(newOrder, 'placed');
-      await triggerOrderWebhook(newOrder, 'order_placed');
+      const emailRes = await triggerAutomatedEmail(newOrder, isVerifiedPaid ? 'confirmed' : 'placed');
+      await triggerOrderWebhook(newOrder, isVerifiedPaid ? 'order_confirmed' : 'order_placed');
 
       showToast(
-        emailRes.ok
-          ? `Order ${newOrder.orderId} placed & confirmation email sent!`
-          : `Order ${newOrder.orderId} placed!`
+        isVerifiedPaid
+          ? `Order ${newOrder.orderId} Confirmed! Razorpay payment (${currency}${total.toLocaleString()}) verified.`
+          : emailRes.ok
+            ? `Order ${newOrder.orderId} submitted (Pending payment verification) & receipt emailed!`
+            : `Order ${newOrder.orderId} submitted — awaiting Razorpay payment verification.`
       );
       return { ...newOrder, autoEmailStatus: emailRes.reason };
     },
@@ -2204,6 +2266,12 @@ export const StoreProvider = ({ children }) => {
             return {
               ...ord,
               status: remoteStatus.status || ord.status,
+              paymentStatus: remoteStatus.paymentStatus || ord.paymentStatus,
+              paymentMethod: remoteStatus.paymentMethod || ord.paymentMethod,
+              paymentRef: remoteStatus.paymentRef ?? ord.paymentRef,
+              paidAmount: remoteStatus.paidAmount ?? ord.paidAmount,
+              total: remoteStatus.total || ord.total,
+              currency: remoteStatus.currency || ord.currency,
               courierName: remoteStatus.courierName ?? ord.courierName,
               trackingNumber: remoteStatus.trackingNumber ?? ord.trackingNumber,
               adminNote: remoteStatus.adminNote ?? ord.adminNote,
@@ -2260,15 +2328,33 @@ export const StoreProvider = ({ children }) => {
     [buildCustomerConfirmationText]
   );
 
-  // Admin: update status/tracking and trigger automated confirmation email + webhook + WhatsApp notification
+  // Admin: update status/tracking (blocked from Confirming+ until Payment Done) and trigger notifications
   const updateOrderStatus = useCallback(
     async (orderId, updates = {}, autoNotify = true) => {
       const existingOrder = (adminOrdersRef.current || []).find((o) => o.orderId === orderId);
       if (!existingOrder) return { ok: false };
 
+      const targetStatus = updates.status || existingOrder.status || 'Pending';
+      const legacyPaid = ['Confirmed', 'Packed', 'Shipped', 'Delivered'].includes(existingOrder.status) && existingOrder.paymentStatus !== 'Pending';
+      const nextPaymentStatus = updates.paymentStatus ?? existingOrder.paymentStatus ?? (legacyPaid ? 'Paid' : 'Pending');
+
+      if (['Confirmed', 'Packed', 'Shipped', 'Delivered'].includes(targetStatus) && nextPaymentStatus !== 'Paid') {
+        showToast('Verify & mark Payment Done before confirming or shipping this order.');
+        return { ok: false, reason: 'payment_pending' };
+      }
+
+      const nextPaidAmount =
+        nextPaymentStatus === 'Paid'
+          ? (Number(updates.paidAmount ?? existingOrder.paidAmount ?? existingOrder.total) || Number(existingOrder.total) || 0)
+          : 0;
+
       const updatedOrder = {
         ...existingOrder,
         ...updates,
+        status: targetStatus,
+        paymentStatus: nextPaymentStatus,
+        paidAmount: nextPaidAmount,
+        paidAt: nextPaymentStatus === 'Paid' ? (existingOrder.paidAt || new Date().toISOString()) : '',
         updatedAt: new Date().toISOString()
       };
 
@@ -2346,13 +2432,19 @@ export const StoreProvider = ({ children }) => {
   );
 
   const addManualOrder = useCallback(
-    async ({ customer, itemsText, subtotal, shippingAmount, paymentMethod, status, orderNote }) => {
+    async ({ customer, itemsText, subtotal, shippingAmount, paymentMethod, paymentStatus = 'Pending', paymentRef = '', status, orderNote }) => {
       const currency = settingsRef.current.currency || '₹';
       const now = new Date();
       const orderId = generateSecureOrderId(now);
       const trackingKey = await computeTrackingKey(orderId, customer?.phone);
       const cleanSub = Math.max(0, Number(subtotal) || 0);
       const cleanShip = Math.max(0, Number(shippingAmount) || 0);
+      const total = cleanSub + cleanShip;
+      const isPaid = paymentStatus === 'Paid';
+      const requestedStatus = status || 'Pending';
+      const safeStatus = !isPaid && ['Confirmed', 'Packed', 'Shipped', 'Delivered'].includes(requestedStatus)
+        ? 'Pending'
+        : requestedStatus;
       const newOrder = {
         orderId,
         trackingKey,
@@ -2372,12 +2464,16 @@ export const StoreProvider = ({ children }) => {
         subtotal: cleanSub,
         shippingAmount: cleanShip,
         shippingZone: 'Manual Entry',
-        total: cleanSub + cleanShip,
+        total,
         deliveryType: 'courier',
-        paymentMethod: paymentMethod || 'UPI / Bank Transfer',
+        paymentMethod: paymentMethod || 'Razorpay Online Payment',
+        paymentStatus: isPaid ? 'Paid' : 'Pending',
+        paymentRef: (paymentRef || '').trim(),
+        paidAmount: isPaid ? total : 0,
+        paidAt: isPaid ? now.toISOString() : '',
         orderNote: orderNote || '',
         customer,
-        status: status || 'Pending',
+        status: safeStatus,
         trackingNumber: '',
         courierName: '',
         adminNote: '',
@@ -2437,6 +2533,38 @@ export const StoreProvider = ({ children }) => {
     [buildOrderSummaryText]
   );
 
+  // Handle automatic return callback from Razorpay Payment Page / Link (?razorpay_payment_id=...)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const rzpPaymentId = (params.get('razorpay_payment_id') || '').trim();
+    const linkStatus = (params.get('razorpay_payment_link_status') || 'paid').trim().toLowerCase();
+    if (!rzpPaymentId || (linkStatus && linkStatus !== 'paid' && linkStatus !== 'captured')) return;
+
+    const rawDraft = sessionStorage.getItem('pik_pending_rzp_checkout');
+    sessionStorage.removeItem('pik_pending_rzp_checkout');
+    const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
+    window.history.replaceState({}, document.title, cleanUrl);
+    if (!rawDraft) return;
+
+    const draft = safeParseJson(rawDraft, null);
+    if (!draft || !Array.isArray(draft.items) || draft.items.length === 0) return;
+
+    (async () => {
+      const created = await placeOrder({
+        ...draft,
+        paymentMethod: 'Razorpay Online Payment',
+        paymentStatus: 'Paid',
+        paymentRef: rzpPaymentId,
+        autoConfirm: true
+      });
+      if (created?.orderId) {
+        setRazorpayCallbackOrder(created);
+        setIsCheckoutOpen(true);
+      }
+    })();
+  }, [placeOrder]);
+
   return (
     <StoreContext.Provider value={{
       categories,
@@ -2467,6 +2595,7 @@ export const StoreProvider = ({ children }) => {
       setIsOrdersOpen,
       isCheckoutOpen,
       checkoutItems,
+      razorpayCallbackOrder,
       openCheckout,
       closeCheckout,
       addToCart,

@@ -183,7 +183,7 @@ export default function ProductModal({ product, onClose, onSelectProduct }) {
   };
 
   const getPincodeEstimate = (pin) => {
-    if (!pin) return 'Enter pincode to see distance-based shipping from Borivali West (400092) or Free Store Pickup';
+    if (!pin) return 'Enter pincode to see distance-based shipping from Borivali West (400092)';
     const isIntl = pin.toLowerCase() === 'intl';
     const details = calculateShippingDetails(
       (Number(product.price) || 0) * selectedQty,
@@ -543,7 +543,7 @@ export default function ProductModal({ product, onClose, onSelectProduct }) {
             <div className="ecom-pincode-box">
               <div className="ecom-pincode-box-title">
                 <MapPin size={15} />
-                <span>Check Delivery &amp; Pickup</span>
+                <span>Check Delivery Charge</span>
               </div>
               <form onSubmit={handleCheckPincode} className="ecom-pincode-inline-form">
                 <input
@@ -669,7 +669,7 @@ export default function ProductModal({ product, onClose, onSelectProduct }) {
             <div className="ecom-buybox-policies">
               <div>
                 <ShieldCheck size={14} />
-                <span>UPI, Bank Transfer &amp; Mumbai Store Pickup</span>
+                <span>Razorpay Online Payment Only (No COD)</span>
               </div>
               <div>
                 <RefreshCw size={14} />

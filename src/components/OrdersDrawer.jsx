@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from 'react';
 import { StoreContext } from '../context/storeContextValue';
-import { X, Package, MessageSquare, ShoppingCart, MapPin, RefreshCw, Search, User } from 'lucide-react';
+import { X, Package, MessageSquare, ShoppingCart, MapPin, RefreshCw, Search, User, CheckCircle2, Clock } from 'lucide-react';
 
 export default function OrdersDrawer() {
   const {
@@ -104,7 +104,7 @@ export default function OrdersDrawer() {
               <input
                 type="text"
                 className="form-control"
-                placeholder="Order ID (e.g. PIK-20261213-1234)"
+                placeholder="Order ID (e.g. PIK-20261214-A1B2C3D4)"
                 value={lookupId}
                 onChange={(e) => setLookupId(e.target.value)}
               />
@@ -154,7 +154,16 @@ export default function OrdersDrawer() {
             </div>
           ) : (
             <div className="ecom-orders-list">
-              {orders.map((order) => (
+              {orders.map((order) => {
+                const isCancelled = order.status === 'Cancelled';
+                const isPaid =
+                  !isCancelled &&
+                  (order.paymentStatus === 'Paid' ||
+                    ['Confirmed', 'Packed', 'Shipped', 'Delivered'].includes(order.status));
+                const curr = order.currency || '₹';
+                const orderAmount = Number(isPaid && order.paidAmount ? order.paidAmount : order.total) || 0;
+
+                return (
                 <div key={order.orderId} className="ecom-order-card">
                   <div className="ecom-order-card-head">
                     <div>
@@ -172,13 +181,56 @@ export default function OrdersDrawer() {
                     </span>
                   </div>
 
+                  {/* Prominent Payment Done / Pending Verification Pill with Amount */}
+                  <div className={`ecom-payment-status ${isPaid ? 'paid' : isCancelled ? 'cancelled' : 'pending'}`}>
+                    {isPaid ? (
+                      <>
+                        <strong>
+                          <CheckCircle2 size={14} style={{ verticalAlign: 'text-bottom', marginRight: '5px' }} />
+                          Payment Done — {curr}{orderAmount.toLocaleString()} ({order.paymentMethod || 'Razorpay'})
+                        </strong>
+                        {order.paymentRef && <span>Razorpay Ref: {order.paymentRef}</span>}
+                      </>
+                    ) : isCancelled ? (
+                      <strong>Order Cancelled • {curr}{orderAmount.toLocaleString()}</strong>
+                    ) : (
+                      <>
+                        <strong>
+                          <Clock size={14} style={{ verticalAlign: 'text-bottom', marginRight: '5px' }} />
+                          Payment Verification Pending — {curr}{orderAmount.toLocaleString()} (Razorpay)
+                        </strong>
+                        <span>
+                          Order will be Confirmed once Razorpay payment is verified.
+                          {order.paymentRef ? ` Submitted Ref: ${order.paymentRef}` : ''}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
                   <div className="ecom-order-items-mini">
-                    {order.items.map((item, idx) => (
-                      <div key={idx} className="ecom-order-item-row">
-                        <span>{item.name} × {item.quantity}</span>
-                        <strong>{order.currency || '₹'}{(Number(item.lineTotal) || 0).toLocaleString()}</strong>
-                      </div>
-                    ))}
+                    {order.items.map((item, idx) => {
+                      const matched = products.find((p) => p.id === item.productId);
+                      const thumbUrl =
+                        item.imageUrl ||
+                        matched?.imageUrl ||
+                        (Array.isArray(matched?.imageUrls) && matched.imageUrls[0]) ||
+                        '';
+                      return (
+                        <div key={idx} className="ecom-order-item-row">
+                          <div className="ecom-order-item-left">
+                            {thumbUrl ? (
+                              <img src={thumbUrl} alt={item.name} className="ecom-order-thumb" loading="lazy" />
+                            ) : (
+                              <div className="ecom-order-thumb ecom-order-thumb-placeholder">
+                                <Package size={15} />
+                              </div>
+                            )}
+                            <span>{item.name} × {item.quantity}</span>
+                          </div>
+                          <strong>{curr}{(Number(item.lineTotal) || 0).toLocaleString()}</strong>
+                        </div>
+                      );
+                    })}
                   </div>
 
                   {order.trackingNumber && (
@@ -195,7 +247,7 @@ export default function OrdersDrawer() {
                         : `${order.customer?.city || ''}, ${order.customer?.pincode || ''}`}
                     </span>
                     <strong>
-                      Total: {order.currency || '₹'}{(Number(order.total) || 0).toLocaleString()}
+                      Total: {curr}{(Number(order.total) || 0).toLocaleString()}
                     </strong>
                   </div>
 
@@ -207,20 +259,23 @@ export default function OrdersDrawer() {
                       onClick={() => sendOrderViaWhatsapp(order)}
                     >
                       <MessageSquare size={13} />
-                      <span>Send to WhatsApp</span>
+                      <span>{isPaid ? 'Order Support' : 'Send Payment Proof'}</span>
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      style={{ padding: '0.45rem 0.75rem', fontSize: '0.78rem' }}
-                      onClick={() => handleReorder(order)}
-                    >
-                      <ShoppingCart size={13} />
-                      <span>Buy Again</span>
-                    </button>
+                    {order.items?.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        style={{ padding: '0.45rem 0.75rem', fontSize: '0.78rem' }}
+                        onClick={() => handleReorder(order)}
+                      >
+                        <ShoppingCart size={13} />
+                        <span>Buy Again</span>
+                      </button>
+                    )}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

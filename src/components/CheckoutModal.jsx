@@ -5,27 +5,47 @@ import {
   X,
   CheckCircle2,
   Truck,
-  Store,
-  CreditCard,
   MessageSquare,
   Mail,
   Copy,
   ArrowLeft,
   ShieldCheck,
   ExternalLink,
-  User
+  User,
+  Clock
 } from 'lucide-react';
 
+// Load official Razorpay Standard Checkout SDK lazily on demand
+function loadRazorpaySdk() {
+  if (typeof window === 'undefined') return Promise.resolve(false);
+  if (window.Razorpay) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const existing = document.querySelector('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(Boolean(window.Razorpay)), { once: true });
+      existing.addEventListener('error', () => resolve(false), { once: true });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () => resolve(Boolean(window.Razorpay));
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
+
 export default function CheckoutModal() {
-  const { isCheckoutOpen } = useContext(StoreContext);
+  const { isCheckoutOpen, razorpayCallbackOrder } = useContext(StoreContext);
   if (!isCheckoutOpen) return null;
-  return <CheckoutModalInner />;
+  return <CheckoutModalInner key={razorpayCallbackOrder?.orderId || 'new'} />;
 }
 
 function CheckoutModalInner() {
   const {
     closeCheckout,
     checkoutItems,
+    razorpayCallbackOrder,
     cartItems,
     settings,
     deliveryPincode,
@@ -39,15 +59,17 @@ function CheckoutModalInner() {
     showToast
   } = useContext(StoreContext);
 
-  const [step, setStep] = useState(1); // 1 = Address & Auto-Shipping, 2 = Prepaid Payment & Review, 3 = Receipt
-  const [deliveryType, setDeliveryType] = useState('courier');
-  const [paymentMethod, setPaymentMethod] = useState('UPI / GPay / Bank Transfer');
+  const [step, setStep] = useState(() => (razorpayCallbackOrder ? 3 : 1)); // 1 = Address & Auto-Shipping, 2 = Pay via Razorpay, 3 = Receipt
+  const deliveryType = 'courier';
+  const paymentMethod = 'Razorpay Online Payment';
+  const [razorpayOpened, setRazorpayOpened] = useState(false);
   const [orderNote, setOrderNote] = useState('');
   const [consentChecked, setConsentChecked] = useState(false);
   const [promoOptIn, setPromoOptIn] = useState(false);
   const [showPolicySummary, setShowPolicySummary] = useState(false);
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
-  const [confirmedOrder, setConfirmedOrder] = useState(null);
+  const [paymentError, setPaymentError] = useState('');
+  const [confirmedOrder, setConfirmedOrder] = useState(() => razorpayCallbackOrder || null);
 
   const [customer, setCustomer] = useState(() => ({
     fullName: customerUser?.fullName || '',
@@ -68,6 +90,9 @@ function CheckoutModalInner() {
 
   const usedCart = !(Array.isArray(checkoutItems) && checkoutItems.length > 0);
   const currency = settings.currency || '₹';
+  const razorpayKeyId = (settings.razorpayKeyId || '').trim();
+  const hasRazorpaySdk = razorpayKeyId.startsWith('rzp_');
+  const razorpayUrl = getSafeHttpUrl(settings.paymentLinkUrl);
   const subtotal = activeItems.reduce(
     (sum, item) => sum + (Number(item.product.price) || 0) * (Number(item.quantity) || 1),
     0
@@ -81,44 +106,130 @@ function CheckoutModalInner() {
   const handleClose = () => {
     setStep(1);
     setConfirmedOrder(null);
+    setRazorpayOpened(false);
+    setPaymentError('');
     closeCheckout();
   };
 
-  const handleContinueToPayment = (e) => {
-    e.preventDefault();
-    if (!customer.fullName.trim() || !customer.phone.trim()) {
-      showToast('Please enter your name and mobile/WhatsApp number.');
-      return;
-    }
-    if (deliveryType === 'courier' && (!customer.address.trim() || !customer.city.trim() || !customer.pincode.trim())) {
-      showToast('Please complete your shipping address and pincode.');
-      return;
-    }
-    if (!consentChecked) {
-      showToast('Please accept the privacy & order terms to proceed.');
-      return;
-    }
-    setStep(2);
-  };
+  const getCleanCustomer = () => ({
+    ...customer,
+    fullName: customer.fullName.trim(),
+    phone: customer.phone.trim(),
+    email: customer.email.trim(),
+    address: customer.address.trim(),
+    city: customer.city.trim(),
+    state: customer.state.trim(),
+    pincode: customer.pincode.trim(),
+    country: customer.country.trim() || 'India'
+  });
 
-  const handleConfirmOrder = async () => {
+  // Launch Razorpay Standard Checkout popup (auto-confirms immediately on Razorpay success)
+  const handleRazorpayPopupPay = async () => {
+    setPaymentError('');
     setIsPlacingOrder(true);
     try {
+      const loaded = await loadRazorpaySdk();
+      if (!loaded || !window.Razorpay) {
+        setPaymentError('Could not load Razorpay Checkout. Check your internet connection and try again.');
+        setIsPlacingOrder(false);
+        return;
+      }
+
+      const cleanCustomer = getCleanCustomer();
+      const options = {
+        key: razorpayKeyId,
+        amount: Math.max(100, Math.round(grandTotal * 100)), // Razorpay expects paise
+        currency: 'INR',
+        name: (settings.storeName || 'SACHIN NOVELTY').trim(),
+        description: `${activeItems.length} item(s) — ${cleanCustomer.fullName}`,
+        prefill: {
+          name: cleanCustomer.fullName,
+          email: cleanCustomer.email || undefined,
+          contact: cleanCustomer.phone
+        },
+        notes: {
+          pincode: cleanCustomer.pincode,
+          city: cleanCustomer.city
+        },
+        theme: {
+          color: '#802c5c'
+        },
+        handler: async (response) => {
+          const rzpId = (response?.razorpay_payment_id || '').trim();
+          const created = await placeOrder({
+            items: activeItems,
+            customer: cleanCustomer,
+            deliveryType,
+            paymentMethod,
+            paymentStatus: rzpId ? 'Paid' : 'Pending',
+            paymentRef: rzpId,
+            autoConfirm: Boolean(rzpId),
+            orderNote,
+            promoOptIn,
+            usedCart
+          });
+          setConfirmedOrder(created);
+          setStep(3);
+          setIsPlacingOrder(false);
+        },
+        modal: {
+          ondismiss: () => {
+            setIsPlacingOrder(false);
+            setPaymentError('Payment window was closed before completing payment. Order was NOT confirmed.');
+          }
+        }
+      };
+
+      const rzp = new window.Razorpay(options);
+      rzp.on('payment.failed', (resp) => {
+        setIsPlacingOrder(false);
+        setPaymentError(resp?.error?.description || 'Razorpay payment failed. Please try again.');
+      });
+      rzp.open();
+    } catch {
+      setIsPlacingOrder(false);
+      setPaymentError('Could not start Razorpay checkout. Please try again.');
+    }
+  };
+
+  // Open external Razorpay Payment Link & reveal clean single Proceed button (no Step B clutter)
+  const handleOpenPaymentLink = () => {
+    if (!razorpayUrl) {
+      showToast('Razorpay payment link is not configured yet.');
+      return;
+    }
+    setPaymentError('');
+    try {
+      sessionStorage.setItem(
+        'pik_pending_rzp_checkout',
+        JSON.stringify({
+          items: activeItems,
+          customer: getCleanCustomer(),
+          deliveryType,
+          paymentMethod,
+          orderNote,
+          promoOptIn,
+          usedCart
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+    window.open(razorpayUrl, '_blank', 'noopener,noreferrer');
+    setRazorpayOpened(true);
+  };
+
+  const handleProceedAfterPaymentLink = async () => {
+    setIsPlacingOrder(true);
+    try {
+      sessionStorage.removeItem('pik_pending_rzp_checkout');
       const created = await placeOrder({
         items: activeItems,
-        customer: {
-          ...customer,
-          fullName: customer.fullName.trim(),
-          phone: customer.phone.trim(),
-          email: customer.email.trim(),
-          address: customer.address.trim(),
-          city: customer.city.trim(),
-          state: customer.state.trim(),
-          pincode: customer.pincode.trim(),
-          country: customer.country.trim() || 'India'
-        },
+        customer: getCleanCustomer(),
         deliveryType,
         paymentMethod,
+        paymentStatus: 'Pending',
+        autoConfirm: false,
         orderNote,
         promoOptIn,
         usedCart
@@ -128,6 +239,23 @@ function CheckoutModalInner() {
     } finally {
       setIsPlacingOrder(false);
     }
+  };
+
+  const handleContinueToPayment = (e) => {
+    e.preventDefault();
+    if (!customer.fullName.trim() || !customer.phone.trim()) {
+      showToast('Please enter your name and mobile/WhatsApp number.');
+      return;
+    }
+    if (!customer.address.trim() || !customer.city.trim() || !customer.pincode.trim()) {
+      showToast('Please complete your shipping address and pincode.');
+      return;
+    }
+    if (!consentChecked) {
+      showToast('Please accept the privacy & order terms to proceed.');
+      return;
+    }
+    setStep(2);
   };
 
   const handleCopySummary = async () => {
@@ -140,11 +268,10 @@ function CheckoutModalInner() {
     }
   };
 
-  const handleCopyUpi = async () => {
-    if (!settings.upiId) return;
+  const handleCopyAmount = async () => {
     try {
-      await navigator.clipboard.writeText(settings.upiId);
-      showToast(`✓ Copied UPI ID: ${settings.upiId}`);
+      await navigator.clipboard.writeText(String(grandTotal));
+      showToast(`✓ Copied exact amount: ${currency}${grandTotal}`);
     } catch {
       // Ignore
     }
@@ -155,11 +282,17 @@ function CheckoutModalInner() {
       <div className="ecom-checkout-modal animate-scale" onClick={(e) => e.stopPropagation()}>
         <div className="ecom-checkout-header">
           <div>
-            <h2>{step === 3 ? 'Order Placed' : 'Secure Prepaid Checkout'}</h2>
+            <h2>
+              {step === 3
+                ? confirmedOrder?.paymentStatus === 'Paid'
+                  ? 'Order Confirmed — Payment Done'
+                  : 'Order Submitted (Verification Pending)'
+                : 'Razorpay Prepaid Checkout'}
+            </h2>
             <div className="ecom-checkout-steps">
               <span className={step >= 1 ? 'active' : ''}>1. Address &amp; Shipping</span>
               <span>›</span>
-              <span className={step >= 2 ? 'active' : ''}>2. Prepaid Payment</span>
+              <span className={step >= 2 ? 'active' : ''}>2. Pay via Razorpay</span>
               <span>›</span>
               <span className={step >= 3 ? 'active' : ''}>3. Receipt</span>
             </div>
@@ -206,34 +339,6 @@ function CheckoutModalInner() {
                   )}
                 </div>
 
-                <div className="ecom-delivery-mode-cards">
-                  <button
-                    type="button"
-                    className={`ecom-mode-card ${deliveryType === 'courier' ? 'active' : ''}`}
-                    onClick={() => setDeliveryType('courier')}
-                  >
-                    <Truck size={18} />
-                    <div>
-                      <strong>Home / Courier Delivery</strong>
-                      <span>Auto-calculates shipping from address</span>
-                    </div>
-                  </button>
-
-                  {settings.enablePickup !== false && (
-                    <button
-                      type="button"
-                      className={`ecom-mode-card ${deliveryType === 'pickup' ? 'active' : ''}`}
-                      onClick={() => setDeliveryType('pickup')}
-                    >
-                      <Store size={18} />
-                      <div>
-                        <strong>Store Pickup (Free)</strong>
-                        <span>Avishkar Towers, Borivali West</span>
-                      </div>
-                    </button>
-                  )}
-                </div>
-
                 <div className="form-two-col">
                   <div className="form-group">
                     <label className="form-label">Full Name *</label>
@@ -270,82 +375,78 @@ function CheckoutModalInner() {
                   />
                 </div>
 
-                {deliveryType === 'courier' && (
-                  <>
-                    <div className="form-group">
-                      <label className="form-label">Full Shipping Address *</label>
-                      <input
-                        type="text"
-                        className="form-control"
-                        placeholder="House/Flat No., Building, Street, Landmark"
-                        value={customer.address}
-                        onChange={(e) => setCustomer({ ...customer, address: e.target.value })}
-                        required
-                      />
-                    </div>
-                    <div className="form-two-col">
-                      <div className="form-group">
-                        <label className="form-label">City *</label>
-                        <input
-                          type="text"
-                          className="form-control"
-                          placeholder="e.g. Mumbai"
-                          value={customer.city}
-                          onChange={(e) => setCustomer({ ...customer, city: e.target.value })}
-                          required
-                        />
-                      </div>
-                      <div className="form-group">
-                        <label className="form-label">Pincode / ZIP *</label>
-                        <input
-                          type="text"
-                          className="form-control"
-                          placeholder="e.g. 400092"
-                          value={customer.pincode}
-                          onChange={(e) => setCustomer({ ...customer, pincode: e.target.value })}
-                          required
-                        />
-                      </div>
-                    </div>
-                    <div className="form-two-col">
-                      <div className="form-group">
-                        <label className="form-label">State</label>
-                        <input
-                          type="text"
-                          className="form-control"
-                          value={customer.state}
-                          onChange={(e) => setCustomer({ ...customer, state: e.target.value })}
-                        />
-                      </div>
-                      <div className="form-group">
-                        <label className="form-label">Country</label>
-                        <input
-                          type="text"
-                          className="form-control"
-                          value={customer.country}
-                          onChange={(e) => setCustomer({ ...customer, country: e.target.value })}
-                        />
-                      </div>
-                    </div>
+                <div className="form-group">
+                  <label className="form-label">Full Shipping Address *</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    placeholder="House/Flat No., Building, Street, Landmark"
+                    value={customer.address}
+                    onChange={(e) => setCustomer({ ...customer, address: e.target.value })}
+                    required
+                  />
+                </div>
+                <div className="form-two-col">
+                  <div className="form-group">
+                    <label className="form-label">City *</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      placeholder="e.g. Mumbai"
+                      value={customer.city}
+                      onChange={(e) => setCustomer({ ...customer, city: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Pincode / ZIP *</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      placeholder="e.g. 400092"
+                      value={customer.pincode}
+                      onChange={(e) => setCustomer({ ...customer, pincode: e.target.value })}
+                      required
+                    />
+                  </div>
+                </div>
+                <div className="form-two-col">
+                  <div className="form-group">
+                    <label className="form-label">State</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={customer.state}
+                      onChange={(e) => setCustomer({ ...customer, state: e.target.value })}
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Country</label>
+                    <input
+                      type="text"
+                      className="form-control"
+                      value={customer.country}
+                      onChange={(e) => setCustomer({ ...customer, country: e.target.value })}
+                    />
+                  </div>
+                </div>
 
-                    {/* Live Automatic Distance-Based Shipping Banner */}
-                    <div className={`ecom-auto-ship-banner ${shippingDetails.ready ? 'ready' : ''}`}>
-                      <Truck size={16} />
-                      <div>
-                        <strong>
-                          {shippingDetails.ready
-                            ? `${shippingDetails.zone} — ${shippingAmount === 0 ? 'FREE' : `${currency}${shippingAmount.toLocaleString()}`}`
-                            : 'Automatic Distance Shipping Calculator'}
-                        </strong>
-                        <span>
-                          {shippingDetails.ready
-                            ? (shippingDetails.breakdown || `Shipping charge added automatically: ${currency}${shippingAmount.toLocaleString()}`)
-                            : 'Enter your full address & pincode above. Mumbai local delivery charges scale strictly by distance from Borivali West (400092) — actual courier cost only.'}
-                        </span>
-                      </div>
-                    </div>
-                  </>
-                )}
+                {/* Live Automatic Distance-Based Shipping Banner */}
+                <div className={`ecom-auto-ship-banner ${shippingDetails.ready ? 'ready' : ''}`}>
+                  <Truck size={16} />
+                  <div>
+                    <strong>
+                      {shippingDetails.ready
+                        ? `${shippingDetails.zone} — ${shippingAmount === 0 ? 'FREE' : `${currency}${shippingAmount.toLocaleString()}`}`
+                        : 'Automatic Distance Shipping Calculator'}
+                    </strong>
+                    <span>
+                      {shippingDetails.ready
+                        ? (shippingDetails.breakdown || `Shipping charge added automatically: ${currency}${shippingAmount.toLocaleString()}`)
+                        : 'Enter your full address & pincode above. Mumbai local delivery charges scale strictly by distance from Borivali West (400092) — actual courier cost only.'}
+                    </span>
+                  </div>
+                </div>
 
                 <div className="form-group">
                   <label className="form-label">Custom Size / Packaging Notes (Optional)</label>
@@ -412,12 +513,21 @@ function CheckoutModalInner() {
               <div className="ecom-checkout-summary-col">
                 <h4>Order Summary ({activeItems.length})</h4>
                 <div className="ecom-checkout-mini-list">
-                  {activeItems.map(({ product, quantity }) => (
-                    <div key={product.id} className="ecom-checkout-mini-item">
-                      <span>{product.name} × {quantity}</span>
-                      <strong>{currency}{((Number(product.price) || 0) * quantity).toLocaleString()}</strong>
-                    </div>
-                  ))}
+                  {activeItems.map(({ product, quantity }) => {
+                    const thumb =
+                      product.imageUrl ||
+                      (Array.isArray(product.imageUrls) && product.imageUrls[0]) ||
+                      '';
+                    return (
+                      <div key={product.id} className="ecom-checkout-mini-item">
+                        <div className="ecom-order-item-left">
+                          {thumb && <img src={thumb} alt={product.name} className="ecom-checkout-mini-thumb" />}
+                          <span>{product.name} × {quantity}</span>
+                        </div>
+                        <strong>{currency}{((Number(product.price) || 0) * quantity).toLocaleString()}</strong>
+                      </div>
+                    );
+                  })}
                 </div>
                 <div className="ecom-summary-row">
                   <span>Items Subtotal</span>
@@ -426,11 +536,9 @@ function CheckoutModalInner() {
                 <div className="ecom-summary-row muted">
                   <span>Shipping ({shippingDetails.ready ? shippingDetails.zone : 'Pending'})</span>
                   <strong>
-                    {deliveryType === 'pickup'
-                      ? 'Free'
-                      : shippingDetails.ready
-                        ? (shippingAmount === 0 ? 'Free' : `+${currency}${shippingAmount.toLocaleString()}`)
-                        : 'Enter address'}
+                    {shippingDetails.ready
+                      ? (shippingAmount === 0 ? 'Free' : `+${currency}${shippingAmount.toLocaleString()}`)
+                      : 'Enter address'}
                   </strong>
                 </div>
                 <div className="ecom-summary-total">
@@ -438,7 +546,7 @@ function CheckoutModalInner() {
                   <strong>{currency}{grandTotal.toLocaleString()}</strong>
                 </div>
                 <p className="ecom-policy-small">
-                  Prepaid orders only (UPI, Bank Transfer, or Online Payment Link). Cash on Delivery is not available.
+                  Prepaid orders only via Razorpay (UPI, Cards, NetBanking &amp; Wallets). Cash on Delivery is not available.
                 </p>
               </div>
             </form>
@@ -454,77 +562,128 @@ function CheckoutModalInner() {
 
                 <div className="ecom-review-address-box">
                   <strong>
-                    {deliveryType === 'pickup' ? 'Pickup Customer:' : 'Delivering to:'} {customer.fullName} ({customer.phone})
+                    Delivering to: {customer.fullName} ({customer.phone})
                   </strong>
                   <p>
-                    {deliveryType === 'pickup'
-                      ? `Self Pickup at ${settings.businessAddress || 'Avishkar Towers, Borivali West, Mumbai'}`
-                      : `${customer.address}, ${customer.city}, ${customer.state} - ${customer.pincode}, ${customer.country}`}
+                    {customer.address}, {customer.city}, {customer.state} - {customer.pincode}, {customer.country}
                   </p>
                 </div>
 
-                <h4 className="ecom-subhead">Select Prepaid Payment Method (No COD)</h4>
-                <div className="ecom-payment-options">
-                  <label className={`ecom-pay-option ${paymentMethod === 'UPI / GPay / Bank Transfer' ? 'active' : ''}`}>
-                    <input
-                      type="radio"
-                      name="payMethod"
-                      checked={paymentMethod === 'UPI / GPay / Bank Transfer'}
-                      onChange={() => setPaymentMethod('UPI / GPay / Bank Transfer')}
-                    />
-                    <CreditCard size={18} />
-                    <div>
-                      <strong>UPI / GPay / PhonePe / Bank Transfer</strong>
+                <h4 className="ecom-subhead">Pay with Razorpay (Only Payment Option • No COD)</h4>
+                <div className="ecom-razorpay-box">
+                  <div className="ecom-pay-option active" style={{ cursor: 'default' }}>
+                    <ShieldCheck size={20} style={{ color: 'var(--accent-gold)', flexShrink: 0, marginTop: '2px' }} />
+                    <div style={{ flex: 1 }}>
+                      <strong>Razorpay Secure Online Payment</strong>
                       <span>
-                        {settings.upiId
-                          ? `Shop UPI: ${settings.upiId} — pay exact total (${currency}${grandTotal.toLocaleString()}) after placing order.`
-                          : 'Receive official UPI QR / bank details immediately to complete prepaid payment.'}
+                        Supports UPI (GPay, PhonePe, Paytm), Debit/Credit Cards, NetBanking &amp; Wallets.
                       </span>
                     </div>
-                  </label>
+                  </div>
 
-                  {settings.paymentLinkUrl && (
-                    <label className={`ecom-pay-option ${paymentMethod === 'Online Payment Gateway Link' ? 'active' : ''}`}>
-                      <input
-                        type="radio"
-                        name="payMethod"
-                        checked={paymentMethod === 'Online Payment Gateway Link'}
-                        onChange={() => setPaymentMethod('Online Payment Gateway Link')}
-                      />
+                  <div className="ecom-razorpay-amount-row">
+                    <div>
+                      <small>Exact Amount to Pay</small>
+                      <strong>{currency}{grandTotal.toLocaleString()}</strong>
+                    </div>
+                    {!hasRazorpaySdk && (
+                      <button type="button" className="btn btn-secondary" style={{ fontSize: '0.78rem', padding: '0.45rem 0.75rem' }} onClick={handleCopyAmount}>
+                        <Copy size={13} />
+                        <span>Copy Amount</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {paymentError && (
+                    <div className="alert-error" style={{ marginBottom: '0.25rem' }}>{paymentError}</div>
+                  )}
+
+                  {hasRazorpaySdk ? (
+                    <button
+                      type="button"
+                      className="btn ecom-btn-buy"
+                      style={{ width: '100%', padding: '0.95rem' }}
+                      disabled={isPlacingOrder}
+                      onClick={handleRazorpayPopupPay}
+                    >
                       <ShieldCheck size={18} />
-                      <div>
-                        <strong>Online Card / NetBanking / UPI Link</strong>
-                        <span>Direct verified payment link provided on next screen.</span>
+                      <span>
+                        {isPlacingOrder
+                          ? 'Processing Razorpay Payment...'
+                          : `Pay ${currency}${grandTotal.toLocaleString()} & Confirm Order`}
+                      </span>
+                    </button>
+                  ) : razorpayUrl ? (
+                    !razorpayOpened ? (
+                      <button
+                        type="button"
+                        className="btn ecom-btn-buy"
+                        style={{ width: '100%', padding: '0.95rem' }}
+                        onClick={handleOpenPaymentLink}
+                      >
+                        <ExternalLink size={17} />
+                        <span>Pay {currency}{grandTotal.toLocaleString()} on Razorpay</span>
+                      </button>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                        <div className="ecom-payment-status pending" style={{ marginBottom: 0 }}>
+                          <strong>Razorpay page opened for {currency}{grandTotal.toLocaleString()}.</strong>
+                          <span>Once your payment is complete on Razorpay, click Proceed below.</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn ecom-btn-buy"
+                          style={{ width: '100%', padding: '0.95rem' }}
+                          disabled={isPlacingOrder}
+                          onClick={handleProceedAfterPaymentLink}
+                        >
+                          <CheckCircle2 size={18} />
+                          <span>
+                            {isPlacingOrder
+                              ? 'Submitting...'
+                              : `Proceed — Payment Done (${currency}${grandTotal.toLocaleString()})`}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ecom-continue-link"
+                          onClick={handleOpenPaymentLink}
+                          style={{ fontSize: '0.8rem' }}
+                        >
+                          Open Razorpay Page Again
+                        </button>
                       </div>
-                    </label>
+                    )
+                  ) : (
+                    <div className="alert-error" style={{ marginTop: '0.5rem' }}>
+                      Razorpay is not configured yet in Admin Settings. Please ask the store owner to add their Razorpay Key ID or Payment Link URL.
+                    </div>
                   )}
                 </div>
 
                 <p className="ecom-policy-small" style={{ marginTop: '0.75rem' }}>
-                  Cash on Delivery (COD) is not offered. Orders are dispatched once prepaid payment is confirmed.
+                  Orders are confirmed only after Razorpay payment completion. Cash on Delivery (COD) is not available.
                 </p>
-
-                <button
-                  type="button"
-                  className="btn ecom-btn-buy"
-                  style={{ width: '100%', padding: '0.95rem', marginTop: '1rem' }}
-                  disabled={isPlacingOrder}
-                  onClick={handleConfirmOrder}
-                >
-                  <CheckCircle2 size={18} />
-                  <span>{isPlacingOrder ? 'Placing Order...' : `Place Prepaid Order (${currency}${grandTotal.toLocaleString()})`}</span>
-                </button>
               </div>
 
               <div className="ecom-checkout-summary-col">
                 <h4>Review Order</h4>
                 <div className="ecom-checkout-mini-list">
-                  {activeItems.map(({ product, quantity }) => (
-                    <div key={product.id} className="ecom-checkout-mini-item">
-                      <span>{product.name} × {quantity}</span>
-                      <strong>{currency}{((Number(product.price) || 0) * quantity).toLocaleString()}</strong>
-                    </div>
-                  ))}
+                  {activeItems.map(({ product, quantity }) => {
+                    const thumb =
+                      product.imageUrl ||
+                      (Array.isArray(product.imageUrls) && product.imageUrls[0]) ||
+                      '';
+                    return (
+                      <div key={product.id} className="ecom-checkout-mini-item">
+                        <div className="ecom-order-item-left">
+                          {thumb && <img src={thumb} alt={product.name} className="ecom-checkout-mini-thumb" />}
+                          <span>{product.name} × {quantity}</span>
+                        </div>
+                        <strong>{currency}{((Number(product.price) || 0) * quantity).toLocaleString()}</strong>
+                      </div>
+                    );
+                  })}
                 </div>
                 <div className="ecom-summary-row">
                   <span>Subtotal</span>
@@ -544,26 +703,57 @@ function CheckoutModalInner() {
 
           {step === 3 && confirmedOrder && (
             <div className="ecom-order-success animate-fade">
-              <div className="ecom-success-icon">
-                <CheckCircle2 size={44} />
-              </div>
-              <h3>Order Placed Successfully!</h3>
-              <p className="ecom-order-id-pill">Order ID: <strong>{confirmedOrder.orderId}</strong></p>
+              {confirmedOrder.paymentStatus === 'Paid' ? (
+                <>
+                  <div className="ecom-success-icon" style={{ color: '#22c55e' }}>
+                    <CheckCircle2 size={44} />
+                  </div>
+                  <h3>Order Confirmed — Payment Done!</h3>
+                  <p className="ecom-order-id-pill">Order ID: <strong>{confirmedOrder.orderId}</strong></p>
+
+                  <div className="ecom-payment-status paid" style={{ marginBottom: '0.85rem', textAlign: 'left' }}>
+                    <strong>
+                      ✓ Payment Done — {confirmedOrder.currency}{Number(confirmedOrder.paidAmount || confirmedOrder.total).toLocaleString()} ({confirmedOrder.paymentMethod})
+                    </strong>
+                    {confirmedOrder.paymentRef && <span>Razorpay Payment ID: {confirmedOrder.paymentRef}</span>}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="ecom-success-icon" style={{ color: '#fbbf24' }}>
+                    <Clock size={44} />
+                  </div>
+                  <h3>Order Submitted — Payment Verification Pending</h3>
+                  <p className="ecom-order-id-pill">Order ID: <strong>{confirmedOrder.orderId}</strong></p>
+
+                  <div className="ecom-payment-status pending" style={{ marginBottom: '0.85rem', textAlign: 'left' }}>
+                    <strong>
+                      ⏳ Payment Verification Pending — {confirmedOrder.currency}{Number(confirmedOrder.total).toLocaleString()} ({confirmedOrder.paymentMethod})
+                    </strong>
+                    <span>
+                      Your order stays Pending until {settings.storeName || 'SACHIN NOVELTY'} verifies your Razorpay payment.
+                    </span>
+                  </div>
+                </>
+              )}
 
               {confirmedOrder.autoEmailStatus === 'sent' && confirmedOrder.customer?.email && (
                 <div className="ecom-upi-card" style={{ justifyContent: 'center' }}>
-                  <span>✓ Automated order email sent to <strong>{confirmedOrder.customer.email}</strong></span>
+                  <span>✓ Order receipt email sent to <strong>{confirmedOrder.customer.email}</strong></span>
                 </div>
               )}
 
               <p className="ecom-success-sub">
-                Your order is queued in our Admin Orders Desk and saved in <strong>My Orders</strong>. Tap below to send this order on WhatsApp for fastest confirmation &amp; dispatch.
+                Saved in <strong>My Orders</strong>. Share your Razorpay payment screenshot on WhatsApp for fastest verification &amp; confirmation.
               </p>
 
               <div className="ecom-receipt-box">
                 {confirmedOrder.items.map((item, idx) => (
                   <div key={idx} className="ecom-checkout-mini-item">
-                    <span>{item.name} × {item.quantity}</span>
+                    <div className="ecom-order-item-left">
+                      {item.imageUrl && <img src={item.imageUrl} alt={item.name} className="ecom-checkout-mini-thumb" />}
+                      <span>{item.name} × {item.quantity}</span>
+                    </div>
                     <strong>{confirmedOrder.currency}{item.lineTotal.toLocaleString()}</strong>
                   </div>
                 ))}
@@ -576,33 +766,10 @@ function CheckoutModalInner() {
                   </strong>
                 </div>
                 <div className="ecom-summary-total" style={{ marginTop: '0.5rem' }}>
-                  <span>Grand Total ({confirmedOrder.paymentMethod})</span>
+                  <span>Order Total ({confirmedOrder.paymentMethod})</span>
                   <strong>{confirmedOrder.currency}{confirmedOrder.total.toLocaleString()}</strong>
                 </div>
               </div>
-
-              {settings.upiId && (
-                <div className="ecom-upi-card">
-                  <span>Direct Shop UPI ID: <strong>{settings.upiId}</strong></span>
-                  <button type="button" className="btn btn-secondary" onClick={handleCopyUpi}>
-                    <Copy size={14} />
-                    <span>Copy UPI ID</span>
-                  </button>
-                </div>
-              )}
-
-              {getSafeHttpUrl(settings.paymentLinkUrl) && (
-                <a
-                  href={getSafeHttpUrl(settings.paymentLinkUrl)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn-primary"
-                  style={{ width: '100%', marginBottom: '0.75rem' }}
-                >
-                  <ExternalLink size={16} />
-                  <span>Open Online Payment Link</span>
-                </a>
-              )}
 
               <div className="ecom-success-actions">
                 <button
@@ -611,7 +778,7 @@ function CheckoutModalInner() {
                   onClick={() => sendOrderViaWhatsapp(confirmedOrder)}
                 >
                   <MessageSquare size={17} />
-                  <span>Send Order on WhatsApp</span>
+                  <span>Send Payment Proof on WhatsApp</span>
                 </button>
                 <button
                   type="button"

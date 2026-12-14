@@ -4446,8 +4446,47 @@ main {
 
 .ecom-order-item-row {
   display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 0.65rem;
   font-size: 0.8rem;
+}
+
+.ecom-order-item-left {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+  flex: 1;
+}
+
+.ecom-order-item-left span {
+  overflow-wrap: anywhere;
+}
+
+.ecom-order-thumb,
+.admin-order-thumb,
+.ecom-checkout-mini-thumb {
+  width: 42px;
+  height: 42px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+}
+
+.ecom-checkout-mini-thumb {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+}
+
+.ecom-order-thumb-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
 }
 
 .ecom-order-meta {
@@ -4623,6 +4662,7 @@ select option {
 
 .ecom-checkout-mini-item {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
   font-size: 0.83rem;
@@ -4698,6 +4738,112 @@ select option {
 .ecom-policy-small {
   font-size: 0.74rem;
   color: var(--text-muted);
+}
+
+.ecom-razorpay-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.ecom-razorpay-amount-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+}
+
+.ecom-razorpay-amount-row small {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.ecom-razorpay-amount-row strong {
+  font-size: 1.15rem;
+  color: var(--accent-gold);
+}
+
+.ecom-razorpay-verify-step {
+  padding: 0.85rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  border: 1px dashed var(--border-color);
+}
+
+.ecom-razorpay-verify-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin-bottom: 0.65rem;
+}
+
+.ecom-payment-status {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.78rem;
+  margin-bottom: 0.6rem;
+}
+
+.ecom-payment-status.paid {
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+  color: #166534;
+}
+
+.ecom-payment-status.pending {
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #92400e;
+}
+
+.ecom-payment-status.cancelled {
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.25);
+  color: #991b1b;
+}
+
+.admin-payment-verify-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: var(--radius-sm);
+  margin-top: 0.75rem;
+  margin-bottom: 0.25rem;
+  font-size: 0.82rem;
+}
+
+.admin-payment-verify-row.paid {
+  background: rgba(34, 197, 94, 0.12);
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.admin-payment-verify-row.pending {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.admin-pay-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+
+.admin-pay-check input {
+  width: 17px;
+  height: 17px;
+  accent-color: #16a34a;
 }
 
 .ecom-order-success {
@@ -5235,6 +5381,7 @@ select option {
 
 .admin-order-item-line {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   font-size: 0.83rem;
   gap: 0.5rem;

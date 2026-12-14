@@ -208,7 +208,7 @@ export default function Hero({ onOpenCatalog, onViewProduct }) {
             <Truck size={18} />
             <div>
               <strong>Pan-India &amp; Global Dispatch</strong>
-              <span>Pickup at Borivali West too</span>
+              <span>Dispatched from Borivali West, Mumbai</span>
             </div>
           </div>
           <div className="ecom-trust-item">

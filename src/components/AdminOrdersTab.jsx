@@ -15,7 +15,8 @@ import {
   AlertTriangle,
   MapPin,
   Phone,
-  Download
+  Download,
+  Package
 } from 'lucide-react';
 
 // Safely escape CSV cells and neutralize Excel formula prefixes (=, +, -, @)
@@ -39,6 +40,7 @@ const ORDER_STATUSES = [
 export default function AdminOrdersTab() {
   const {
     adminOrders,
+    products,
     ordersSyncStatus,
     isLoadingOrders,
     fetchAdminOrders,
@@ -66,8 +68,10 @@ export default function AdminOrdersTab() {
     itemsText: '',
     subtotal: '',
     shippingAmount: '60',
-    paymentMethod: 'UPI / GPay / Bank Transfer',
-    status: 'Confirmed',
+    paymentMethod: 'Razorpay Online Payment',
+    paymentStatus: 'Pending',
+    paymentRef: '',
+    status: 'Pending',
     orderNote: ''
   });
 
@@ -77,10 +81,19 @@ export default function AdminOrdersTab() {
 
   const currency = settings.currency || '₹';
 
+  const getOrderPaidFlag = (order) => {
+    if (!order) return false;
+    if (order.paymentStatus === 'Paid') return true;
+    if (order.paymentStatus === 'Pending') return false;
+    return ['Confirmed', 'Packed', 'Shipped', 'Delivered'].includes(order.status);
+  };
+
   const getDraft = (order) => {
     return (
       trackingDrafts[order.orderId] || {
         status: order.status || 'Pending',
+        paymentStatus: getOrderPaidFlag(order) ? 'Paid' : 'Pending',
+        paymentRef: order.paymentRef || '',
         courierName: order.courierName || '',
         trackingNumber: order.trackingNumber || '',
         adminNote: order.adminNote || ''
@@ -101,9 +114,16 @@ export default function AdminOrdersTab() {
 
   const handleConfirmAndNotify = async (order) => {
     const draft = getDraft(order);
+    if (draft.paymentStatus !== 'Paid') {
+      showToast(`Mark "Payment Done (${order.currency || currency}${Number(order.total || 0).toLocaleString()})" first! Cannot confirm before Razorpay payment.`);
+      return;
+    }
     const nextOrderPreview = {
       ...order,
       status: 'Confirmed',
+      paymentStatus: 'Paid',
+      paidAmount: Number(order.total) || 0,
+      paymentRef: draft.paymentRef,
       courierName: draft.courierName,
       trackingNumber: draft.trackingNumber,
       adminNote: draft.adminNote
@@ -118,6 +138,9 @@ export default function AdminOrdersTab() {
       order.orderId,
       {
         status: 'Confirmed',
+        paymentStatus: 'Paid',
+        paidAmount: Number(order.total) || 0,
+        paymentRef: draft.paymentRef,
         courierName: draft.courierName,
         trackingNumber: draft.trackingNumber,
         adminNote: draft.adminNote
@@ -125,24 +148,37 @@ export default function AdminOrdersTab() {
       true
     );
 
+    if (!res.ok) return;
     if (res.emailRes?.ok) {
-      showToast(`✓ Order ${order.orderId} confirmed! Auto-email & WhatsApp message triggered.`);
+      showToast(`✓ Order ${order.orderId} marked Paid & Confirmed! Auto-email & WhatsApp triggered.`);
     } else if (res.emailRes?.reason === 'not_configured') {
-      showToast(`✓ Order ${order.orderId} confirmed & WhatsApp opened! (Add EmailJS keys in Settings for silent auto-email.)`);
+      showToast(`✓ Order ${order.orderId} marked Paid & Confirmed! WhatsApp opened.`);
     } else if (res.emailRes?.reason === 'no_customer_email') {
-      showToast(`✓ Order ${order.orderId} confirmed & WhatsApp opened! (Customer left email blank.)`);
+      showToast(`✓ Order ${order.orderId} marked Paid & Confirmed! (Customer left email blank.)`);
     } else {
-      showToast(`✓ Order ${order.orderId} confirmed!`);
+      showToast(`✓ Order ${order.orderId} marked Paid & Confirmed!`);
     }
   };
 
   const handleSaveOrderChanges = async (order, sendNotify = false) => {
     const draft = getDraft(order);
+    if (['Confirmed', 'Packed', 'Shipped', 'Delivered'].includes(draft.status) && draft.paymentStatus !== 'Paid') {
+      showToast(`Cannot set status to "${draft.status}" until Payment Done (${order.currency || currency}${Number(order.total || 0).toLocaleString()}) is checked.`);
+      return;
+    }
     if (sendNotify) {
       const waUrl = getCustomerWhatsappUrl({ ...order, ...draft });
       if (waUrl) window.open(waUrl, '_blank', 'noopener,noreferrer');
     }
-    const res = await updateOrderStatus(order.orderId, draft, sendNotify);
+    const res = await updateOrderStatus(
+      order.orderId,
+      {
+        ...draft,
+        paidAmount: draft.paymentStatus === 'Paid' ? (Number(order.total) || 0) : 0
+      },
+      sendNotify
+    );
+    if (!res.ok) return;
     if (res.emailRes?.ok) {
       showToast(`✓ Updated ${order.orderId} & sent notification email!`);
     } else {
@@ -154,6 +190,10 @@ export default function AdminOrdersTab() {
     e.preventDefault();
     if (!manualForm.fullName.trim() || !manualForm.phone.trim()) {
       showToast('Enter customer name and phone.');
+      return;
+    }
+    if (manualForm.status !== 'Pending' && manualForm.status !== 'Cancelled' && manualForm.paymentStatus !== 'Paid') {
+      showToast('Mark Payment Done first, or keep Status as Pending.');
       return;
     }
     await addManualOrder({
@@ -171,6 +211,8 @@ export default function AdminOrdersTab() {
       subtotal: Number(manualForm.subtotal) || 0,
       shippingAmount: Number(manualForm.shippingAmount) || 0,
       paymentMethod: manualForm.paymentMethod,
+      paymentStatus: manualForm.paymentStatus,
+      paymentRef: manualForm.paymentRef.trim(),
       status: manualForm.status,
       orderNote: manualForm.orderNote.trim()
     });
@@ -185,8 +227,10 @@ export default function AdminOrdersTab() {
       itemsText: '',
       subtotal: '',
       shippingAmount: '60',
-      paymentMethod: 'UPI / GPay / Bank Transfer',
-      status: 'Confirmed',
+      paymentMethod: 'Razorpay Online Payment',
+      paymentStatus: 'Pending',
+      paymentRef: '',
+      status: 'Pending',
       orderNote: ''
     });
   };
@@ -240,7 +284,10 @@ export default function AdminOrdersTab() {
       'Shipping Zone',
       'Shipping Charge',
       'Grand Total',
+      'Payment Status',
+      'Paid Amount',
       'Payment Method',
+      'Razorpay Ref',
       'Courier',
       'Tracking Number',
       'Order Notes'
@@ -270,7 +317,10 @@ export default function AdminOrdersTab() {
         o.shippingZone || '',
         o.shippingAmount ?? 0,
         o.total ?? 0,
-        o.paymentMethod || '',
+        getOrderPaidFlag(o) ? 'Paid' : 'Pending',
+        getOrderPaidFlag(o) ? (o.paidAmount ?? o.total ?? 0) : 0,
+        o.paymentMethod || 'Razorpay Online Payment',
+        o.paymentRef || '',
         o.courierName || '',
         o.trackingNumber || '',
         o.orderNote || ''
@@ -426,6 +476,9 @@ export default function AdminOrdersTab() {
           {filteredOrders.map((order) => {
             const draft = getDraft(order);
             const isPending = draft.status === 'Pending' || String(order.status).includes('Pending');
+            const isPaid = draft.paymentStatus === 'Paid';
+            const ordCurr = order.currency || currency;
+            const ordAmt = Number(order.total || 0);
 
             return (
               <div key={order.orderId} className="admin-order-card">
@@ -436,6 +489,9 @@ export default function AdminOrdersTab() {
                       <span className={`ecom-order-status-pill status-${String(order.status || 'pending').toLowerCase().replace(/[^a-z]/g, '')}`}>
                         {order.status}
                       </span>
+                      <span className={`ecom-order-status-pill ${isPaid ? 'status-confirmed' : 'status-pending'}`}>
+                        {isPaid ? `✓ Payment Done (${ordCurr}${ordAmt.toLocaleString()})` : `⏳ Payment Pending (${ordCurr}${ordAmt.toLocaleString()})`}
+                      </span>
                       <span className="admin-order-source">{order.customerType || order.source || 'Guest'}</span>
                       {order.promoOptIn && (
                         <span className="admin-order-source" style={{ background: 'rgba(34, 197, 94, 0.18)', color: '#86efac' }}>
@@ -444,13 +500,14 @@ export default function AdminOrdersTab() {
                       )}
                     </div>
                     <small className="admin-order-date">
-                      Placed: {new Date(order.createdAt).toLocaleString('en-IN')} • Payment: {order.paymentMethod}
+                      Placed: {new Date(order.createdAt).toLocaleString('en-IN')} • {order.paymentMethod || 'Razorpay'}
+                      {order.paymentRef ? ` • Ref: ${order.paymentRef}` : ''}
                     </small>
                   </div>
 
                   <div className="admin-order-total-box">
-                    <span>Grand Total</span>
-                    <strong>{order.currency || currency}{(Number(order.total) || 0).toLocaleString()}</strong>
+                    <span>{isPaid ? 'Paid via Razorpay' : 'Awaiting Payment'}</span>
+                    <strong>{ordCurr}{ordAmt.toLocaleString()}</strong>
                   </div>
                 </div>
 
@@ -476,12 +533,29 @@ export default function AdminOrdersTab() {
                   <div className="admin-order-col">
                     <h5>Ordered Items ({(order.items || []).length})</h5>
                     <div className="admin-order-items-box">
-                      {(order.items || []).map((item, idx) => (
-                        <div key={idx} className="admin-order-item-line">
-                          <span>{item.name} × {item.quantity}</span>
-                          <strong>{order.currency || currency}{(Number(item.lineTotal) || 0).toLocaleString()}</strong>
-                        </div>
-                      ))}
+                      {(order.items || []).map((item, idx) => {
+                        const matched = products.find((p) => p.id === item.productId);
+                        const thumbUrl =
+                          item.imageUrl ||
+                          matched?.imageUrl ||
+                          (Array.isArray(matched?.imageUrls) && matched.imageUrls[0]) ||
+                          '';
+                        return (
+                          <div key={idx} className="admin-order-item-line">
+                            <div className="ecom-order-item-left">
+                              {thumbUrl ? (
+                                <img src={thumbUrl} alt={item.name} className="admin-order-thumb" loading="lazy" />
+                              ) : (
+                                <div className="admin-order-thumb ecom-order-thumb-placeholder">
+                                  <Package size={15} />
+                                </div>
+                              )}
+                              <span>{item.name} × {item.quantity}</span>
+                            </div>
+                            <strong>{order.currency || currency}{(Number(item.lineTotal) || 0).toLocaleString()}</strong>
+                          </div>
+                        );
+                      })}
                       <div className="admin-order-item-line muted">
                         <span>Shipping ({order.shippingZone || 'Standard'})</span>
                         <span>
@@ -494,6 +568,34 @@ export default function AdminOrdersTab() {
                   </div>
                 </div>
 
+                {/* Razorpay Payment Verification Bar (blocks confirmation until Payment Done) */}
+                <div className={`admin-payment-verify-row ${isPaid ? 'paid' : 'pending'}`}>
+                  <label className="admin-pay-check">
+                    <input
+                      type="checkbox"
+                      checked={isPaid}
+                      onChange={(e) =>
+                        setDraftField(order, 'paymentStatus', e.target.checked ? 'Paid' : 'Pending')
+                      }
+                    />
+                    <span>
+                      <strong>
+                        {isPaid
+                          ? `✓ Payment Done (${ordCurr}${ordAmt.toLocaleString()} in Razorpay)`
+                          : `Mark Payment Done (${ordCurr}${ordAmt.toLocaleString()} verified in Razorpay)`}
+                      </strong>
+                    </span>
+                  </label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    style={{ maxWidth: '240px', padding: '0.4rem 0.65rem', fontSize: '0.8rem' }}
+                    placeholder="Razorpay Ref (e.g. pay_...)"
+                    value={draft.paymentRef}
+                    onChange={(e) => setDraftField(order, 'paymentRef', e.target.value)}
+                  />
+                </div>
+
                 {/* Status, Tracking & Automated Notification Actions */}
                 <div className="admin-order-controls">
                   <div className="admin-order-inputs">
@@ -503,7 +605,15 @@ export default function AdminOrdersTab() {
                       onChange={(e) => setDraftField(order, 'status', e.target.value)}
                     >
                       {ORDER_STATUSES.map((st) => (
-                        <option key={st} value={st}>{st}</option>
+                        <option
+                          key={st}
+                          value={st}
+                          disabled={!isPaid && ['Confirmed', 'Packed', 'Shipped', 'Delivered'].includes(st)}
+                        >
+                          {!isPaid && ['Confirmed', 'Packed', 'Shipped', 'Delivered'].includes(st)
+                            ? `${st} (Requires Payment Done)`
+                            : st}
+                        </option>
                       ))}
                     </select>
                     <input
@@ -534,10 +644,12 @@ export default function AdminOrdersTab() {
                       <button
                         type="button"
                         className="btn btn-whatsapp"
+                        disabled={!isPaid}
+                        title={isPaid ? 'Confirm order and notify customer' : 'Tick Payment Done above before confirming'}
                         onClick={() => handleConfirmAndNotify(order)}
                       >
                         <CheckCircle2 size={15} />
-                        <span>Confirm &amp; Send WhatsApp + Email</span>
+                        <span>{isPaid ? 'Confirm & Send WhatsApp + Email' : 'Verify Payment Above to Confirm'}</span>
                       </button>
                     )}
 
@@ -688,6 +800,34 @@ export default function AdminOrdersTab() {
                     value={manualForm.shippingAmount}
                     onChange={(e) => setManualForm({ ...manualForm, shippingAmount: e.target.value })}
                   />
+                </div>
+              </div>
+              <div className="form-two-col">
+                <div className="form-group">
+                  <label className="form-label">Razorpay Payment Ref (Optional)</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    placeholder="e.g. pay_..."
+                    value={manualForm.paymentRef}
+                    onChange={(e) => setManualForm({ ...manualForm, paymentRef: e.target.value })}
+                  />
+                </div>
+                <div className="form-group" style={{ display: 'flex', alignItems: 'center', paddingTop: '1.35rem' }}>
+                  <label className="ecom-consent-row" style={{ margin: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={manualForm.paymentStatus === 'Paid'}
+                      onChange={(e) =>
+                        setManualForm({
+                          ...manualForm,
+                          paymentStatus: e.target.checked ? 'Paid' : 'Pending',
+                          status: e.target.checked ? 'Confirmed' : 'Pending'
+                        })
+                      }
+                    />
+                    <span>Payment Done in Razorpay</span>
+                  </label>
                 </div>
               </div>
               <button type="submit" className="btn btn-primary" style={{ width: '100%' }}>

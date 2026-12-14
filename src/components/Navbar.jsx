@@ -384,7 +384,7 @@ export default function Navbar({
               </button>
             </div>
             <p className="ecom-small-modal-desc">
-              See estimated dispatch &amp; pickup availability from our Borivali West, Mumbai store.
+              See estimated dispatch &amp; courier charges from our Borivali West, Mumbai store.
             </p>
             <form onSubmit={handleSavePincode} className="ecom-pincode-form">
               <input
@@ -404,7 +404,7 @@ export default function Navbar({
                 onClick={() => {
                   setDeliveryPincode('400092');
                   setPincodeModalOpen(false);
-                  showToast('Mumbai 400092 selected — Same/Next-Day Dispatch & Store Pickup');
+                  showToast('Mumbai 400092 selected — Same/Next-Day Local Dispatch');
                 }}
               >
                 Mumbai (400092)
